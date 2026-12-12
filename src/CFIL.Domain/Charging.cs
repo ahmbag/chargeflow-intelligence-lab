@@ -18,12 +18,26 @@ public sealed class ChargingSession(string id, string vehicleId, string parkId, 
     public double BatteryEnergyKwh { get; set; }
     public double GridEnergyKwh { get; set; }
     public string Outcome { get; set; } = "pending";
+    public InfrastructurePort? InfrastructurePort { get; init; }
 }
 
-public sealed class ChargingParkState(ChargingPark definition)
+public sealed class ChargingParkState(ChargingPark definition, ParkInfrastructure? infrastructure = null)
 {
     public ChargingPark Definition { get; } = definition;
+    public ParkInfrastructure? Infrastructure { get; } = infrastructure;
+    public ConnectorAccess[] Access { get; } = infrastructure is null ? [] : infrastructure.Ports
+        .SelectMany(p => p.BayIds.Select(id => new ConnectorAccess(definition.Bays.Single(b => b.Id == id), p,
+            infrastructure.Procedures.SingleOrDefault(a => a.BayId == id) ?? new(id,
+                definition.Bays.Single(b => b.Id == id).DriveThrough ? BayPreparation.DRIVE_THROUGH : BayPreparation.REVERSE_IN))))
+        .OrderBy(a => a.Bay.Id, StringComparer.Ordinal).ThenBy(a => a.Port.Id, StringComparer.Ordinal).ToArray();
     public Dictionary<string, string> BayOccupants { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, (string VehicleId, string PortId)> TransferReservations { get; } = new(StringComparer.Ordinal);
+    // Connector exclusivity spans every access position served by one connector.
+    public Dictionary<string, string> ActivePorts { get; } = new(StringComparer.Ordinal);
+    // Both reservations and detached trailers consume capacity. Only uncoupling converts one into the other.
+    public Dictionary<string, string> TrailerAreaReservations { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> StoredTrailers { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> ReportedOutOfService { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Inbound { get; } = new(StringComparer.Ordinal);
     public List<QueueEntry> Queue { get; } = [];
     public HashSet<string> BlockedBays { get; } = [];
@@ -44,7 +58,9 @@ public sealed class ChargingParkState(ChargingPark definition)
         BlockedBays.Clear(); BlockedBays.UnionWith(blocked);
         return changed;
     }
-    public bool Compatible(VehicleDefinition vehicle, ChargingBay bay) => vehicle.LengthM <= bay.LengthM &&
+    public bool Compatible(VehicleDefinition vehicle, ChargingBay bay) => Infrastructure is not null
+        ? Access.Any(a => a.Bay.Id == bay.Id && InfrastructureCompatibility.Fits(vehicle, Definition, a))
+        : vehicle.LengthM <= bay.LengthM &&
         vehicle.WidthM <= Math.Min(bay.WidthM, Definition.AccessWidthM) && vehicle.TrailerLengthM <= bay.MaxTrailerLengthM &&
         vehicle.TurningRadiusM <= bay.TurningRadiusM && (bay.DriveThrough || vehicle.TrailerLengthM == 0) &&
         vehicle.Connectors.Contains(bay.Connector.Type);
@@ -71,8 +87,34 @@ public sealed class ChargingParkState(ChargingPark definition)
         BayOccupants.Add(bay.Id, vehicle.Id);
     }
     public bool CanExit(string bayId) => Definition.Bays.Single(b => b.Id == bayId).ExitBlockedBy
-        .All(id => !BayOccupants.ContainsKey(id) && !BlockedBays.Contains(id));
+        .All(id => !BayOccupants.ContainsKey(id) && !TransferReservations.ContainsKey(id) && !BlockedBays.Contains(id));
     public bool HasQueueSpace => Queue.Count + Inbound.Count < Definition.QueueCapacity;
+
+    public ConnectorAccess[] CompatibleAccess(VehicleDefinition vehicle) =>
+        Access.Where(a => InfrastructureCompatibility.Fits(vehicle, Definition, a)).ToArray();
+
+    public bool ReportedAccessible(ConnectorAccess access) =>
+        AvailableGridKw > 0 && !ReportedOutOfService.Contains(access.Port.Id) &&
+        !BlockedBays.Contains(access.Bay.Id) && !access.Bay.ExitBlockedBy.Any(BlockedBays.Contains);
+
+    public bool CanStoreTrailer(string vehicleId, string area) =>
+        StoredTrailers.GetValueOrDefault(vehicleId) == area ||
+        TrailerAreaReservations.GetValueOrDefault(vehicleId) == area ||
+        StoredTrailers.Values.Count(x => x == area) + TrailerAreaReservations.Values.Count(x => x == area) <
+            Infrastructure!.TrailerAreas.Single(a => a.Id == area).Capacity;
+
+    public bool CanUseAccess(Vehicle vehicle, ConnectorAccess access)
+    {
+        if (!InfrastructureCompatibility.Fits(vehicle.Definition, Definition, access) || !ReportedAccessible(access) ||
+            ActivePorts.ContainsKey(access.Port.Id) || BayOccupants.ContainsKey(access.Bay.Id) ||
+            TransferReservations.ContainsKey(access.Bay.Id) ||
+            TransferReservations.Values.Any(r => r.PortId == access.Port.Id)) return false;
+        bool Conflicts(ChargingBay other) => access.Bay.Conflicts.Contains(other.Id) || other.Conflicts.Contains(access.Bay.Id) ||
+            access.Bay.ExitBlockedBy.Contains(other.Id) || other.ExitBlockedBy.Contains(access.Bay.Id);
+        if (Definition.Bays.Any(b => (BayOccupants.ContainsKey(b.Id) || TransferReservations.ContainsKey(b.Id)) && Conflicts(b)))
+            return false;
+        return vehicle.Definition.TrailerLengthM == 0 || access.Procedure.TrailerArea is not { } area || CanStoreTrailer(vehicle.Id, area);
+    }
 }
 
 public interface IChargingPowerAllocator
@@ -118,9 +160,12 @@ public sealed class NearestCompatiblePolicy : IChargingDecisionPolicy
         var reserve = d.Logistics?.RequiredReserveKwh ?? d.CapacityKwh * .05;
         var consumption = d.Energy.ConsumptionAt(d.DesiredSpeedMps, d.GrossMassKg) + d.Energy.AuxiliaryKw / (d.DesiredSpeedMps * 3.6);
         var remaining = Math.Max(0, d.RouteEndKm - vehicle.PositionKm);
+        bool Accessible(ChargingParkState p) => p.Infrastructure is null
+            ? p.Definition.Bays.Any(b => p.Compatible(d, b))
+            : p.CompatibleAccess(d).Any(p.ReportedAccessible);
         var candidates = parks.Where(p => p.Definition.PositionKm > vehicle.PositionKm + .5 &&
             p.Definition.PositionKm < d.RouteEndKm && !vehicle.VisitedParks.Contains(p.Definition.Id) &&
-            p.Definition.Bays.Any(b => p.Compatible(d, b))).OrderBy(p => p.Definition.PositionKm).ToArray();
+            Accessible(p)).OrderBy(p => p.Definition.PositionKm).ToArray();
         // A simple driver need not refill for the entire remaining highway at the first park.
         // Skip the nearest opportunity only if the next compatible one (or destination) is reachable
         // with reserve. This spreads uncoordinated demand naturally without using future occupancy.
@@ -131,7 +176,7 @@ public sealed class NearestCompatiblePolicy : IChargingDecisionPolicy
         {
             var distance = p.Definition.PositionKm - vehicle.PositionKm;
             if (distance < .5 || p.Definition.PositionKm >= d.RouteEndKm || vehicle.VisitedParks.Contains(p.Definition.Id)) continue;
-            if (!p.Definition.Bays.Any(b => p.Compatible(d, b))) continue;
+            if (!Accessible(p)) continue;
             if ((distance + 2) * consumption + reserve > vehicle.Battery.EnergyKwh) continue;
             // Do not reserve a scarce queue slot hours before physical arrival. The baseline makes
             // a diversion at the five-kilometre decision horizon, upstream of the actual exit.

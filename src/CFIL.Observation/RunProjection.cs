@@ -53,6 +53,8 @@ public sealed partial class RunProjection
         Network=NetworkReader.Read(Path.Combine(source.Directory,"sumo/network.net.xml"));
         eventsReader=new(Path.Combine(source.Directory,"events.jsonl")); telemetryReader=new(Path.Combine(source.Directory,"telemetry.jsonl"));
         snapshotsReader=new(Path.Combine(source.Directory,"snapshots.jsonl"));traceReader=new(Path.Combine(source.Directory,"decisions.jsonl"));costReader=new(Path.Combine(source.Directory,"cost-observations.jsonl"));
+        infrastructureFrames = new(Path.Combine(source.Directory, "infrastructure-snapshots.jsonl"));
+        infrastructureObservations = new(Path.Combine(source.Directory, "infrastructure-observations.jsonl"));
         if(File.Exists(Path.Combine(source.Directory,"economic-inputs.json"))) economicInputs=J.Read(Path.Combine(source.Directory,"economic-inputs.json"));
     }
     public async Task InitializeAsync()
@@ -245,7 +247,7 @@ public sealed partial class RunProjection
             if(!state.TryGetValue(e.Vehicle,out var vehicle)) continue;
             if(e.TimeMs<positionTimes[e.Vehicle]) continue;
             var status=e.Type switch {"VehicleEnteredHighway"=>"Driving","VehicleStateObserved"=>e.Payload.Text("state",vehicle.Status),
-                "QueueEntered"=>"Queued","ChargingStarted"=>"Charging","VehicleDepartedPark"=>"Driving",
+                "QueueEntered"=>"Queued","ChargingStarted"=>"Charging","ChargingInterrupted"=>"Connecting","VehicleDepartedPark"=>"Driving",
                 "VehicleReachedDestination"=>"Arrived","VehicleStranded"=>"Stranded",_=>vehicle.Status};
             var park=e.Payload.Text("parkId",vehicle.ParkId??"");var bay=e.Payload.Text("bayId",vehicle.BayId??"");
             // Energy completion is not physical departure, and a stranded truck
@@ -303,6 +305,7 @@ public sealed partial class RunProjection
         if(e.Type=="ChargingParkApproached") p.Inbound.Remove(e.Vehicle);
         if(e.Type=="QueueEntered") {p.Inbound.Remove(e.Vehicle);if(!p.Queue.Contains(e.Vehicle))p.Queue.Add(e.Vehicle);}
         if(e.Type=="ChargingStarted") {p.Queue.Remove(e.Vehicle);p.Occupants[e.Payload.Text("bayId")]=e.Vehicle;}
+        if(e.Type=="ChargingBayTransferred") {p.Occupants.Remove(e.Payload.Text("previousBayId"));p.Occupants[e.Payload.Text("bayId")]=e.Vehicle;}
         if(e.Type=="VehicleStateObserved" && e.Payload.Text("state")=="Connecting") {p.Queue.Remove(e.Vehicle);p.Occupants[e.Payload.Text("bayId")]=e.Vehicle;}
         if(e.Type is "VehicleDepartedPark" or "QueueAbandoned") {p.Queue.Remove(e.Vehicle);p.Inbound.Remove(e.Vehicle);foreach(var bay in p.Occupants.Where(x=>x.Value==e.Vehicle).Select(x=>x.Key).ToArray())p.Occupants.Remove(bay);}
     }

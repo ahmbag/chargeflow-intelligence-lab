@@ -5,11 +5,16 @@ try
 {
     if (args.Length == 0 || args[0] is "--help" or "help")
     {
-        Console.WriteLine("CFIL run <scenario.json> --output <directory> [--seed N] [--duration N] [--python executable] [--planning config.json] [--economics config.json] [--interactive]\nCFIL materialize <scenario.json> --output <inputs.json> [--seed N]\nCFIL replay <directory>\nCFIL decision-replay <directory>\nCFIL compare <first-directory> <second-directory>\nCFIL cost-replay <source-directory> [--database file.sqlite] [--output directory]\nCFIL economic-compare <frozen-experiment-root> <output.json>");
+        Console.WriteLine("CFIL run <scenario.json> --output <directory> [--seed N] [--duration N] [--python executable] [--planning config.json] [--economics config.json] [--reliability config.json] [--interactive]\nCFIL materialize <scenario.json> --output <inputs.json> [--seed N]\nCFIL replay <directory>\nCFIL decision-replay <directory>\nCFIL compare <first-directory> <second-directory>\nCFIL cost-replay <source-directory> [--database file.sqlite] [--output directory]\nCFIL economic-compare <frozen-experiment-root> <output.json>");
         return 0;
     }
     if (args[0] == "replay" && args.Length == 2) { Console.WriteLine(JsonDefaults.Serialize(ReplayReader.Validate(args[1]))); return 0; }
     if (args[0] == "decision-replay" && args.Length == 2) { Console.WriteLine(JsonDefaults.Serialize(PlanningReplay.Validate(args[1]))); return 0; }
+    if (args[0] == "cost-export-closed" && args.Length == 3)
+    {
+        Console.WriteLine(JsonDefaults.Serialize(CostJournal.ExportClosedCheckpoint(args[1], args[2])));
+        return 0;
+    }
     if (args[0] == "compare" && args.Length == 3) { ReplayReader.Compare(args[1], args[2]); Console.WriteLine("Event, snapshot and KPI replay match."); return 0; }
     if (args[0] == "economic-compare" && args.Length == 3)
     {
@@ -32,7 +37,7 @@ try
     for (var i = 2; i < args.Length; i++)
     {
         if (args[i] == "--interactive") { interactive = true; continue; }
-        if (args[i] is not ("--output" or "--seed" or "--duration" or "--python" or "--planning" or "--economics") || i + 1 == args.Length || !options.TryAdd(args[i], args[++i]))
+        if (args[i] is not ("--output" or "--seed" or "--duration" or "--python" or "--planning" or "--economics" or "--reliability") || i + 1 == args.Length || !options.TryAdd(args[i], args[++i]))
             throw new ArgumentException("Unknown, duplicate or incomplete CLI option.");
     }
     var scenario = JsonDefaults.ReadScenario(args[1]);
@@ -62,7 +67,8 @@ try
     var result = await RunExecutor.ExecuteAsync(scenario, options["--output"], traffic, cancellation.Token,
         t => Console.Error.WriteLine($"Simulated {t / 3600000} h / {scenario.DurationSeconds / 3600d:0.#} h"), control,
         options.TryGetValue("--planning", out var planningPath) ? JsonDefaults.Deserialize<PlanningOptions>(File.ReadAllText(planningPath)) : null, python,
-        options.TryGetValue("--economics", out var economicPath) ? EconomicJson.Read<EconomicOptions>(File.ReadAllText(economicPath)) : null);
+        options.TryGetValue("--economics", out var economicPath) ? EconomicJson.Read<EconomicOptions>(File.ReadAllText(economicPath)) : null,
+        options.TryGetValue("--reliability", out var reliabilityPath) ? JsonDefaults.Deserialize<ReliabilityOptions>(File.ReadAllText(reliabilityPath)) : null);
     Console.WriteLine($"Completed: {result.SimulationTimeMs / 1000}s, {result.EventCount} events. {Path.GetFullPath(options["--output"])}");
     return 0;
 }

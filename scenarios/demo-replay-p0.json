@@ -1,0 +1,5 @@
+{
+  "mode": "DISABLED",
+  "policy": "P0",
+  "stateDirectory": "runs/demo-planning-disabled"
+}

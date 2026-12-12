@@ -1,0 +1,213 @@
+<section class="panel" data-testid="infrastructure-intelligence">
+    <div class="section-heading"><h2>Infrastructure intelligence</h2></div>
+    @if (View.ParkId is null)
+    {
+        <p>Infrastructure evidence is unavailable for this run.</p>
+    }
+    else
+    {
+        <div class="filters">
+            <label>Charging park
+                <select aria-label="Infrastructure park" value="@View.ParkId" @onchange="e => ParkChanged.InvokeAsync(e.Value!.ToString()!)">
+                    @foreach (var park in View.Parks) { <option value="@park">@park</option> }
+                </select>
+            </label>
+            <label>Vehicle
+                <select aria-label="Infrastructure vehicle" value="@View.Access?.VehicleId" @onchange="e => VehicleChanged.InvokeAsync(e.Value!.ToString()!)">
+                    @foreach (var group in Vehicles.GroupBy(v => v.Kind).OrderByDescending(g => g.Key))
+                    {
+                        <optgroup label="@group.Key">
+                            @foreach (var vehicle in group) { <option value="@vehicle.Id">@vehicle.Id</option> }
+                        </optgroup>
+                    }
+                </select>
+            </label>
+        </div>
+        @if (View.FrameTimeMs is { } time)
+        {
+            <p class="source">@View.Version · @Clock(time) · evidence #@View.Watermark</p>
+            <div class="table-wrap"><table data-testid="connector-reliability">
+                <thead><tr><th>Asset</th><th>Reported</th><th>Inferred</th><th>Evidence</th><th>Charge / failed</th><th>Localization</th></tr></thead>
+                <tbody>
+                @foreach (var asset in View.Entities)
+                {
+                    <tr><th>@asset.EntityId <small>@Label(asset.Level)</small></th><td>@Label(asset.ReportedState)</td>
+                        <td><span class="status @ReliabilityClass(asset.InferredState)">@Label(asset.InferredState)</span></td>
+                        <td>@Number(asset.EvidenceStrength) strength · @Number(asset.Uncertainty) uncertainty
+                            <br /><small>@(asset.LastEvidenceAvailableAt is { } last ? $"Updated {Clock(last)}" : "Awaiting observations")</small></td>
+                        <td>@asset.SuccessfulObservations / @asset.FailedObservations · @asset.DistinctVehicleCount vehicles</td>
+                        <td>@Label(asset.LocalizationCategory)<br /><small>@string.Join(", ", asset.VehicleProfiles.Select(Label))</small></td></tr>
+                }
+                </tbody>
+            </table></div>
+        }
+        else { <p>Awaiting the first reliability frame.</p> }
+
+        @if (View.Access is { } access)
+        {
+            <h3 data-testid="vehicle-park-access">@access.VehicleId · @Label(access.Profile)</h3>
+            <div class="metric-grid">
+                <div><span>Connectors</span><strong>@access.TotalConnectors</strong></div>
+                <div><span>Compatible</span><strong>@access.CompatibleConnectors</strong></div>
+                <div><span>Estimated usable</span><strong>@access.EstimatedUsable</strong></div>
+                <div><span>Awaiting confirmation</span><strong>@access.UnknownOptions</strong></div>
+            </div>
+            <p>Suspected unusable · @List(access.SuspectedUnusable)</p>
+            <p>Local recovery · @List(access.LocalRecoveryOptions)</p>
+            <details><summary>Bay preparation requirements</summary><p>@List(access.Procedures)</p></details>
+            <p class="muted small">Estimated usability reflects the available evidence. Current bay occupancy appears in Live / Replay.</p>
+        }
+
+        @if (View.Recovery is { } recovery)
+        {
+            var decision = recovery.Decision;
+            var usable = decision.Connectors.Where(c => c.Status is "FREE" or "OCCUPIED").ToArray();
+            <section data-testid="charging-recovery">
+                <h3>Charging recovery</h3>
+                <p class="source">@Clock(recovery.DecisionTimeMs) · event #@recovery.DecisionSequence
+                    · through source event #@decision.SourceSequenceCutoff
+                    @if (decision.ReliabilityWatermark is { } watermark) { <span> · evidence #@watermark</span> }
+                </p>
+                <div class="metric-grid">
+                    <div><span>Action</span><strong>@RecoveryAction(decision.Action)</strong></div>
+                    <div><span>Origin connector</span><strong>@decision.SourcePortId</strong></div>
+                    <div><span>Selected park</span><strong>@(decision.SelectedParkId ?? "—")</strong></div>
+                    <div><span>Selected connector</span><strong>@(decision.SelectedPortId ?? "—")</strong></div>
+                </div>
+                <p>@Label(decision.FailureReason) · @Label(decision.Reason)</p>
+                @if (recovery.ParkedTrailerArea is { } area)
+                {
+                    <p data-testid="recovery-parked-trailer">Trailer parked in <strong>@area</strong> at this decision.</p>
+                }
+                @if (recovery.Wait is { } wait)
+                {
+                    <p data-testid="charging-recovery-wait">@wait.PortId · @Clock(wait.StartedAtMs) to
+                        @(wait.EndedAtMs is { } ended ? Clock(ended) : "replay time")
+                        · @Elapsed(wait.StartedAtMs, wait.EndedAtMs ?? View.CursorMs)
+                        · @(wait.EndedAtMs is null ? "Waiting" : RecoveryAction(wait.Reason))
+                    </p>
+                }
+                <p data-testid="recovery-availability">@decision.Connectors.Where(c => c.PhysicallyCompatible).DistinctBy(c => c.PortId).Count() compatible
+                    · @usable.DistinctBy(c => c.PortId).Count() estimated usable
+                    · @usable.Where(c => c.PhysicalAccess == "FREE").DistinctBy(c => c.PortId).Count() free</p>
+                <div class="table-wrap"><table data-testid="recovery-connectors">
+                    <thead><tr><th>Connector / bay</th><th>Fits vehicle</th><th>Reported / inferred</th><th>Physical access</th><th>Occupant</th><th>Estimated wait</th></tr></thead>
+                    <tbody>
+                    @foreach (var connector in decision.Connectors)
+                    {
+                        <tr><th>@connector.PortId<br /><small>@connector.BayId</small></th>
+                            <td>@(connector.PhysicallyCompatible ? "Yes" : "No")</td>
+                            <td>@(connector.ReportedOutOfService ? "Out of service" : "Available") / @Label(connector.InferredState)</td>
+                            <td>@Label(connector.PhysicalAccess)
+                                @if (connector.Status != connector.PhysicalAccess) { <br /><small>@Label(connector.Status)</small> }
+                            </td>
+                            <td>@(connector.OccupantKind is { } kind ? Label(kind) : "—") @connector.OccupantId</td>
+                            <td>@(connector.EstimatedWaitSeconds is { } seconds ? $"{Number(seconds)} s" : "—")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table></div>
+                @if (recovery.Comparison is { Quotes.Length: > 0 } economics)
+                {
+                    <h4>Remaining cost from this decision</h4>
+                    <p class="source">@Number(economics.BatteryKwh) kWh in truck battery at @Clock(economics.TimeMs)</p>
+                    <div class="table-wrap"><table data-testid="recovery-economic-options">
+                        <thead><tr><th>Option</th><th>Expected charge start</th><th>Reserve and travel</th><th>Remaining cost</th></tr></thead>
+                        <tbody>
+                        @foreach (var quote in economics.Quotes)
+                        {
+                            var option = quote.Alternative;
+                            <tr><th>@RecoveryAction(option.Action.ToString())<br /><small>@option.ParkId / @option.PortId</small></th>
+                                <td>@(quote.ExpectedSessionStartMs is { } start ? Clock(start) : "—")
+                                    @if (option.WaitEvidence is { } sample)
+                                    {
+                                        <br /><small>@sample.VehicleId · @Number(sample.GridPowerKw) kW at @Clock(sample.ObservedAtMs)</small>
+                                    }
+                                </td>
+                                <td>@Number(quote.RequiredBeforeChargeKwh) kWh required<br /><small>@Number(option.TravelKm) km · @Number(option.TravelEnergyKwh) kWh en route</small></td>
+                                <td>@(quote.RemainingCostEur is { } cost ? $"EUR {cost.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}" : "—")
+                                    @if (quote.Rejection is { } rejection) { <br /><small>@Label(rejection)</small> }
+                                </td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table></div>
+                }
+            </section>
+        }
+
+        <h3>Behavioral Sequence Explorer</h3>
+        <label>Charging visit
+            <select aria-label="Charging visit" value="@(View.VisitId ?? "")" @onchange="e => VisitChanged.InvokeAsync(e.Value!.ToString()!)">
+                <option value="">Select a visit</option>
+                @foreach (var visit in View.Visits)
+                { <option value="@visit.Id">@Clock(visit.FirstAvailableAtMs) · @visit.VehicleId</option> }
+            </select>
+        </label>
+        @if (View.Timeline.Length > 0)
+        {
+            @if (View.VisitEvidence is { } visit)
+            {
+                <p>@visit.Attempts.Length connector approaches · @visit.ConnectorSwitchCount switches
+                    @if (visit.SuccessfulAlternativeConnector is { } alternative) { <span> · Charged at @alternative</span> }
+                </p>
+            }
+            <div class="table-wrap"><table data-testid="connector-visit">
+                <thead><tr><th>Observed</th><th>Available</th><th>Activity</th><th>Connector / bay</th><th>Observation</th></tr></thead>
+                <tbody>
+                @foreach (var row in View.Timeline)
+                {
+                    var item = row.Observation;
+                    <tr><td>@Clock(item.ObservedAtMs)</td><td>@Clock(row.AvailableAtMs)</td><td>@Label(item.Kind)</td>
+                        <td>@(item.PortId ?? "—") / @(item.BayId ?? "—")</td>
+                        <td>@Label(item.Result ?? "") @if (item.EnergyKwh is > 0) { <span> · @Number(item.EnergyKwh.Value) kWh</span> }
+                            <small> · evidence #@row.Sequence</small></td></tr>
+                }
+                </tbody>
+            </table></div>
+            @if (View.Revisions.Length > 0)
+            {
+                <h4>Reliability revisions</h4>
+                <ul data-testid="reliability-revisions">
+                    @foreach (var revision in View.Revisions)
+                    {<li>@Clock(revision.TimeMs) · @revision.Id · @Label(revision.State) · strength @Number(revision.Strength) · @string.Join(", ",revision.Patterns)</li>}
+                </ul>
+            }
+        }
+        @if (View.Lifecycle.Length > 0)
+        {
+            <details><summary>Infrastructure exception history</summary><ul>
+                @foreach (var e in View.Lifecycle)
+                {<li>@e.EventType · @e.EntityId · @Label(e.InferredState) · evidence #@e.EvidenceRevision</li>}
+            </ul></details>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public InfrastructureView View { get; set; } = default!;
+    [Parameter, EditorRequired] public VehicleView[] Vehicles { get; set; } = [];
+    [Parameter] public EventCallback<string> ParkChanged { get; set; }
+    [Parameter] public EventCallback<string> VehicleChanged { get; set; }
+    [Parameter] public EventCallback<string> VisitChanged { get; set; }
+    private static string Clock(long time) => TimeSpan.FromMilliseconds(time).ToString(@"hh\:mm\:ss");
+    private static string Label(string value) => Facts.Label(value.ToLowerInvariant().Replace('_', ' '));
+    private static string List(string[] values) => values.Length == 0 ? "None recorded" : string.Join(", ", values);
+    private static string Number(double value) => value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+    private static string Elapsed(long start, long end) => $"{(end - start) / 1000d:0} s";
+    private static string RecoveryAction(string action) => action switch
+    {
+        "TRANSFER_LOCAL" => "Switch connector here",
+        "WAIT_LOCAL" => "Wait for connector here",
+        "WAIT_FOR_SAFE_EXIT" => "Wait for a safe exit",
+        "FORWARD" => "Continue to a downstream park",
+        "STRAND" => "No safe recovery route",
+        _ => Label(action)
+    };
+    private static string ReliabilityClass(string state) => state switch
+    {
+        "LIKELY_UNUSABLE" or "SUSPECTED_FAILURE" => "reliability-alert",
+        "HEALTHY" => "reliability-healthy",
+        _ => "reliability-unknown"
+    };
+}

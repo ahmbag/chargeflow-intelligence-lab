@@ -27,7 +27,10 @@ public sealed class SumoTrafficSimulator(string pythonPath, string bridgePath, T
         {
             while (await process.StandardError.ReadLineAsync() is { } line) await diagnostics.WriteLineAsync(line);
         }, CancellationToken.None);
-        return await Request<TrafficMetadata>(new { operation = "initialize", scenario, population, outputDirectory = Path.GetFullPath(outputDirectory) }, ct);
+        // The traffic adapter only needs the public parking network and a
+        // recovery aisle flag. Private fault/repair schedules stay in .NET.
+        return await Request<TrafficMetadata>(new { operation = "initialize", scenario = scenario with { Infrastructure = null },
+            population, localRecovery = scenario.Infrastructure is not null, outputDirectory = Path.GetFullPath(outputDirectory) }, ct);
     }
     public async Task<TrafficStepResult> StepAsync(SimulationStep step, CancellationToken ct)
     {

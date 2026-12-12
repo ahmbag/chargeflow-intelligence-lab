@@ -17,6 +17,23 @@ def main():
                 if operation=="initialize":
                     if runtime is not None: raise ValueError("Already initialized")
                     config=json.loads((ROOT/"learning/config/prearrival-v1.json").read_text())
+                    projection_identity = None
+                    projection = request.get("connectorVisitProjection")
+                    recovery_projection = projection == "CFIL08R-RECOVERY-V1"
+                    if projection in ("CFIL08-V1", "CFIL08R-V1") or recovery_projection:
+                        from cfil_reliability.wait_projection import install_for_provider_process, bind_projection
+                        projection_identity = install_for_provider_process()
+                    if projection == "CFIL08R-V1" or recovery_projection:
+                        from cfil_stream.contracts import EVENT_TYPES, digest
+                        # The additional events are audit records. The existing
+                        # projection only changes occupancy on physical execution.
+                        trace_events = ["InfrastructureBayRanked", "InfrastructureReliabilityChanged",
+                                        "InfrastructureReplanEvaluated", "InfrastructureReplanRetained"]
+                        if recovery_projection:
+                            trace_events += ["ChargingRecoveryEvaluated", "ChargingRecoveryWaitStarted",
+                                             "ChargingRecoveryWaitEnded"]
+                        EVENT_TYPES.update(trace_events)
+                        projection_identity = digest(dict(base=projection_identity, traceEvents=trace_events))
                     if request.get("learningStrategy"):
                         from cfil_multiday.runtime import MultiDayRuntime
                         runtime=MultiDayRuntime(request["source"],request["directory"],request["experiment"],request["policy"],
@@ -24,6 +41,8 @@ def main():
                     else:
                         runtime=PreArrivalRuntime(request["source"],request["directory"],request["experiment"],request["policy"],
                             request["development"],config,request.get("initialModel"))
+                    if projection_identity is not None:
+                        bind_projection(runtime, projection_identity)
                     result=dict(ready=True)
                 elif runtime is None: raise ValueError("Provider not initialized")
                 elif operation=="test-hang":

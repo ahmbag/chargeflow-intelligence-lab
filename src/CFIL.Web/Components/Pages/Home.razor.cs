@@ -10,7 +10,7 @@ public partial class Home : IAsyncDisposable
     [Inject] private ObservationService Observer {get;set;}=default!;
     [Inject] private IJSRuntime Js {get;set;}=default!;
     [Inject] private ILogger<Home> Logger {get;set;}=default!;
-    private readonly string[] sections=["Runs","Live / Replay","Vehicle & Decisions","Economics","Compare & Learning"];
+    private readonly string[] sections=["Runs","Live / Replay","Vehicle & Decisions","Economics","Compare & Learning","Infrastructure Intelligence"];
     private RunOverview[] runs=[];
     private string section="Runs",runKey="cfil05-e2-715",vehicleId="truck-001",parkId="",rightKey="cfil05-e1-715",error="",filter="",kind="Truck";
     private SceneSnapshot? scene,rightScene;
@@ -19,6 +19,8 @@ public partial class Home : IAsyncDisposable
     private CostReconciliationView? costs,rightCosts;
     private LearningView? learning;
     private PairComparison? comparison;
+    private InfrastructureView? infrastructure;
+    private string infrastructurePark = "", infrastructureVisit = "";
     private JsonElement[] tariffs=[];
     private string[] route=[];
     private long generation=0,cursor=0;
@@ -64,6 +66,7 @@ public partial class Home : IAsyncDisposable
     {
         generation++;runKey=key;cursor=0;live=false;playing=false;hindsight=false;waitingForSource=false;
         scene=null;vehicle=null;costs=null;learning=null;comparison=null;rightScene=null;rightVehicle=null;parkId="";
+        infrastructure=null;infrastructurePark="";infrastructureVisit="";
         section="Live / Replay";await LoadAsync();
     }
     private async Task LoadAsync()
@@ -83,6 +86,7 @@ public partial class Home : IAsyncDisposable
                     Vehicle:section is "Vehicle & Decisions" or "Economics" or "Compare & Learning"?p.Vehicle(id,s.CursorMs,token,retrospective):null,
                     Costs:section is "Economics" or "Compare & Learning"?p.Costs(id,s.CursorMs,token,retrospective):null,
                     Learning:section=="Compare & Learning"?p.Learning(s.CursorMs,retrospective):null,
+                    Infrastructure:section=="Infrastructure Intelligence"?p.Infrastructure(s.CursorMs,infrastructurePark,infrastructureVisit,id):null,
                     Tariffs:p.PublishedTariffs(parkId,s.CursorMs));
             });
             // A circuit owns its generation. Switching run or seeking invalidates
@@ -93,6 +97,7 @@ public partial class Home : IAsyncDisposable
             scene=data.Scene;cursor=scene.CursorMs;network=data.Network;vehicle=data.Vehicle;vehicleId=data.SelectedId;route=data.Route;
             if(scene.Mode=="REPLAY")live=false;
             costs=data.Costs;learning=data.Learning;tariffs=data.Tariffs;drawPending=true;
+            infrastructure=data.Infrastructure;
             if(section=="Compare & Learning" && comparison?.Comparable==true)
             {
                 var pair=await Observer.ReadAsync(right,p=>(Scene:p.Scene(data.Scene.CursorMs,token),Vehicle:p.Vehicle(data.SelectedId,data.Scene.CursorMs,token,retrospective),Costs:p.Costs(data.SelectedId,data.Scene.CursorMs,token,retrospective)));
@@ -137,6 +142,25 @@ public partial class Home : IAsyncDisposable
     private async Task GoLive(){generation++;live=true;playing=false;await LoadAsync();}
     private void Pause(){live=false;playing=false;waitingForSource=false;}
     private async Task HindsightChanged(ChangeEventArgs e){hindsight=e.Value is true;generation++;await LoadAsync();}
+    private async Task InfrastructureParkChanged(string value)
+    {
+        infrastructurePark = value;
+        infrastructureVisit = "";
+        generation++;
+        await LoadAsync();
+    }
+    private async Task InfrastructureVisitChanged(string value)
+    {
+        infrastructureVisit = value;
+        generation++;
+        await LoadAsync();
+    }
+    private async Task InfrastructureVehicleChanged(string value)
+    {
+        vehicleId = value;
+        generation++;
+        await LoadAsync();
+    }
     [JSInvokable] public async Task SelectVehicle(string id){vehicleId=id;parkId="";generation++;section="Vehicle & Decisions";await LoadAsync();StateHasChanged();}
     [JSInvokable] public async Task SelectPark(string id){parkId=id;generation++;section="Live / Replay";await LoadAsync();StateHasChanged();}
     [JSInvokable] public async Task Resynchronize(){generation++;await LoadAsync();StateHasChanged();}

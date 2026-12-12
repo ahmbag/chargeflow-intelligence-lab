@@ -15,10 +15,13 @@ public sealed class CostJournal : IDisposable
     private readonly SqliteConnection db;
     private EconomicHeader? header;
     public Action<string,long>? FaultHook { get; set; }
-    public CostJournal(string path)
+    public CostJournal(string path) : this(path, readOnly: false) { }
+
+    private CostJournal(string path, bool readOnly)
     {
-        db=new(new SqliteConnectionStringBuilder { DataSource=path,Pooling=false }.ToString()); db.Open();
-        Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;" +
+        db=new(new SqliteConnectionStringBuilder { DataSource=path,Pooling=false,
+            Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate }.ToString()); db.Open();
+        if (!readOnly) Execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;" +
             "CREATE TABLE IF NOT EXISTS source_records(sequence INTEGER PRIMARY KEY, hash TEXT NOT NULL, end_offset INTEGER NOT NULL);"+
             "CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);"+
             "CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,json TEXT NOT NULL);"+
@@ -29,6 +32,21 @@ public sealed class CostJournal : IDisposable
             "INSERT OR IGNORE INTO checkpoint VALUES(1,0,0);");
         var saved=Scalar("SELECT value FROM metadata WHERE key='header'");
         if (saved is not null) header=EconomicJson.Read<EconomicHeader>(saved);
+    }
+
+    public static object ExportClosedCheckpoint(string database, string directory)
+    {
+        if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any())
+            throw new InvalidDataException("Closed export requires a fresh destination.");
+        using var journal = new CostJournal(database, readOnly: true);
+        if (journal.Scalar("SELECT value FROM metadata WHERE key='completion'") is null)
+            throw new InvalidDataException("No committed terminal accounting record.");
+        var records = journal.Sequence;
+        var recommendations = long.Parse(journal.Scalar("SELECT count(*) FROM recommendations")!, System.Globalization.CultureInfo.InvariantCulture);
+        // The source is a staged journal copy. Even a failed export cannot
+        // update its checkpoint or overwrite an archived final report.
+        journal.Export(directory);
+        return new { sourceRecords = records, recommendations, outputBytes = new FileInfo(Path.Combine(directory, "economic-report.json")).Length };
     }
     public long Sequence => long.Parse(Scalar("SELECT sequence FROM checkpoint WHERE id=1")!,System.Globalization.CultureInfo.InvariantCulture);
     public long EndOffset => long.Parse(Scalar("SELECT end_offset FROM checkpoint WHERE id=1")!,System.Globalization.CultureInfo.InvariantCulture);
@@ -47,12 +65,12 @@ public sealed class CostJournal : IDisposable
     private void Put(string table,string id,object value,SqliteTransaction transaction) => Execute(
         $"INSERT INTO {table}(id,json) VALUES($id,$json) ON CONFLICT(id) DO UPDATE SET json=excluded.json",transaction,
         ("$id",id),("$json",EconomicJson.Serialize(value)));
-    private T[] Rows<T>(string table)
+    private T[] Rows<T>(string table) => EnumerateRows<T>(table).ToArray();
+    private IEnumerable<T> EnumerateRows<T>(string table)
     {
         using var cmd=db.CreateCommand(); cmd.CommandText=$"SELECT json FROM {table} ORDER BY id";
-        using var rows=cmd.ExecuteReader(); var result=new List<T>();
-        while (rows.Read()) result.Add(EconomicJson.Read<T>(rows.GetString(0)));
-        return result.ToArray();
+        using var rows=cmd.ExecuteReader();
+        while (rows.Read()) yield return EconomicJson.Read<T>(rows.GetString(0));
     }
     public void Apply(CostSourceRecord record,string raw,long endOffset)
     {
@@ -153,7 +171,9 @@ public sealed class CostJournal : IDisposable
         var old=Scalar("SELECT json FROM sessions WHERE id=$id",transaction,("$id",observation.SessionId));
         var previous=old is null?null:EconomicJson.Read<AccountedSession>(old);
         if (!h.Population.Any(v=>v.Id==observation.VehicleId) || !Enum.IsDefined(observation.LifecycleStatus) ||
-            !h.Parks.Any(p=>p.Id==observation.ParkId && p.Bays.Any(b=>b.Id==observation.BayId && b.Connector.Type==observation.Connector)) ||
+            !(h.Infrastructure is null
+                ? h.Parks.Any(p=>p.Id==observation.ParkId && p.Bays.Any(b=>b.Id==observation.BayId && b.Connector.Type==observation.Connector))
+                : h.Infrastructure.Any(p=>p.ParkId==observation.ParkId && p.Ports.Any(b=>b.Type==observation.Connector && b.BayIds.Contains(observation.BayId)))) ||
             observation.GridEnergyKwh<0 || observation.BatteryEnergyKwh<0 || observation.ExpectedGridKwhAtStart<0 || observation.ExpectedChargeMsAtStart<0 ||
             observation.StartedMs is null && (observation.GridEnergyKwh!=0 || observation.EndedMs is not null || observation.ReleasedMs is not null) ||
             observation.LifecycleStatus==CostRecordStatus.FINAL && (observation.EndedMs is null || observation.ReleasedMs is null) ||
@@ -210,7 +230,10 @@ public sealed class CostJournal : IDisposable
         Directory.CreateDirectory(directory);
         var h=header??throw new InvalidDataException("Missing accounting header.");
         var sessions=Rows<AccountedSession>("sessions"); var trips=Rows<TripCostObservation>("trips");
-        var decisions=Rows<RealizedEconomicDecision>("decisions"); var recommendations=Rows<EconomicDecision>("recommendations");
+        var decisions=Rows<RealizedEconomicDecision>("decisions");
+        // Recommendations are the dominant output. Stream SQLite rows through
+        // JSON without accumulating their nested quotes/sensitivities in memory.
+        var recommendations=EnumerateRows<EconomicDecision>("recommendations");
         var completed=Scalar("SELECT value FROM metadata WHERE key='completion'");
         var runStatus=completed is null?"incomplete":JsonDocument.Parse(completed).RootElement.GetProperty("status").GetString();
         var valued=new List<object>(); var reconciliation=new List<object>();
@@ -247,7 +270,8 @@ public sealed class CostJournal : IDisposable
         }
         foreach (var decision in decisions)
         {
-            var session=sessions.SingleOrDefault(s=>s.Observation.AttemptId==decision.AttemptId);
+            var matches=sessions.Where(s=>s.Observation.AttemptId==decision.AttemptId).ToArray();
+            var session=matches.Length==1?matches[0]:null;
             var trip=trips.SingleOrDefault(t=>t.VehicleId==decision.Decision.VehicleId);
             var fleet=h.Fleets.Profiles.Single(p=>p.Id==h.Assignments.Single(a=>a.VehicleId==decision.Decision.VehicleId).ProfileId);
             EconomicCostEstimate? actual=null;
@@ -256,7 +280,8 @@ public sealed class CostJournal : IDisposable
                     Math.Max(0,trip.DistanceKm-decision.Decision.StartingDistanceM/1000),decision.Decision.TimeMs,trip.TargetArrivalMs);
             reconciliation.Add(new { decision.AttemptId,decision.Decision.PlanId,decision.Decision.VehicleId,
                 selectedPark=decision.SelectedOption?.ParkId,sessionId=session?.Observation.SessionId,
-                estimated=decision.SelectedOption?.Estimate,actualSelectedOutcome=actual,status=session?.Status.ToString()??"NO_OBSERVED_SESSION",
+                estimated=decision.SelectedOption?.Estimate,actualSelectedOutcome=actual,status=matches.Length>1
+                    ?"MULTIPLE_OBSERVED_SESSIONS_SEE_METERED_TRIP_TOTALS":session?.Status.ToString()??"NO_OBSERVED_SESSION",
                 session?.PriceBindingDifference,session?.BillVariance,
                 economicVariance=actual is not null && decision.SelectedOption is not null?actual.EconomicScore-decision.SelectedOption.Estimate.EconomicScore:(Money?)null,
                 counterfactualAlternativeCost=(Money?)null });

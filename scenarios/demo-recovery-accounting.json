@@ -1,0 +1,6 @@
+{
+  "mode": "ACCOUNTING_ONLY",
+  "strategy": "E0",
+  "tariffsPath": "economics/config/demo-recovery-tariffs.json",
+  "profilesPath": "economics/config/fleet-economic-profiles-v1.json"
+}

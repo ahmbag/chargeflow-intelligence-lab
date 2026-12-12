@@ -25,7 +25,7 @@ public sealed class DecisionTrace : IDecisionTrace
 }
 
 public sealed class PythonWaitForecastProvider(string python, string source, string experiment, PlanningOptions options,
-    string output) : IWaitForecastProvider
+    string output, bool connectorVisitProjection = false, bool interventionProjection = false, bool recoveryProjection = false) : IWaitForecastProvider
 {
     private Process? process;
     private Task? drain;
@@ -45,9 +45,12 @@ public sealed class PythonWaitForecastProvider(string python, string source, str
         errors ??= new StreamWriter(Path.Combine(output, "forecast.stderr.log"), append: true) { AutoFlush = true };
         var child = process;
         drain = Task.Run(async () => { while (await child.StandardError.ReadLineAsync() is { } line) await errors.WriteLineAsync(line); });
-        await Request(new { operation = "initialize", source = Path.GetFullPath(source), directory = Path.GetFullPath(options.StateDirectory),
-            experiment, policy = options.Policy.ToString(), development = options.DevelopmentTraining, initialModel = options.InitialModel,
-            learningStrategy = options.LearningStrategy }, ct, 30);
+        var initialize = new Dictionary<string, object?> { ["operation"] = "initialize", ["source"] = Path.GetFullPath(source),
+            ["directory"] = Path.GetFullPath(options.StateDirectory), ["experiment"] = experiment, ["policy"] = options.Policy.ToString(),
+            ["development"] = options.DevelopmentTraining, ["initialModel"] = options.InitialModel, ["learningStrategy"] = options.LearningStrategy };
+        if (connectorVisitProjection) initialize["connectorVisitProjection"] = recoveryProjection ? "CFIL08R-RECOVERY-V1"
+            : interventionProjection ? "CFIL08R-V1" : "CFIL08-V1";
+        await Request(initialize, ct, 30);
     }
 
     private async Task<JsonElement> Request(object request, CancellationToken ct, double? seconds = null)

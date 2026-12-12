@@ -136,17 +136,42 @@ public sealed class ChargingPlanner(PlanningOptions options, SimulationRun run, 
     {
         if (options.Mode != PlanningMode.CONTROLLED || vehicle.ParkId is null || !lastPlans.TryGetValue(vehicle.Id, out var last)) return false;
         var park = parks.Single(p => p.Definition.Id == vehicle.ParkId);
-        var closed = park.AvailableGridKw <= 0 || !park.Definition.Bays.Any(b => park.Compatible(vehicle.Definition, b) && !park.BlockedBays.Contains(b.Id));
+        var closed = park.Infrastructure is not null ? !park.CompatibleAccess(vehicle.Definition).Any(park.ReportedAccessible) :
+            park.AvailableGridKw <= 0 || !park.Definition.Bays.Any(b => park.Compatible(vehicle.Definition, b) && !park.BlockedBays.Contains(b.Id));
         return closed || now - last.Time >= options.ReplanCooldownSeconds * 1000L &&
             (Math.Abs(park.Queue.Count - last.Queue) >= 3 || Math.Abs(park.AvailableGridKw - last.Grid) > .01);
     }
 
-    public async Task<PlanProposal> ProposeAsync(Vehicle vehicle, IReadOnlyList<ChargingParkState> parks, long now, long sequence, CancellationToken ct)
+    public string? ReliabilityReplanBlock(Vehicle vehicle, ChargingParkState park, long now)
+    {
+        if (options.Mode != PlanningMode.CONTROLLED || !lastPlans.TryGetValue(vehicle.Id, out var last)) return "NO_INSTALLED_PLAN";
+        if ((park.Definition.PositionKm - vehicle.PositionKm) * 1000 <= options.CommitmentDistanceM) return "COMMITMENT_DISTANCE";
+        if (changes.GetValueOrDefault(vehicle.Id) >= options.MaxPlanChanges) return "PLAN_CHANGE_LIMIT";
+        if (vehicle.Battery.EnergyKwh <= vehicle.Definition.Logistics!.RequiredReserveKwh) return "ENERGY_RESERVE";
+        return now - last.Time < options.ReplanCooldownSeconds * 1000L ? "COOLDOWN" : null;
+    }
+
+    public async Task<PlanProposal> ProposeAsync(Vehicle vehicle, IReadOnlyList<ChargingParkState> parks, long now, long sequence,
+        CancellationToken ct, string? trigger = null)
     {
         var total = Stopwatch.StartNew(); var timer = Stopwatch.StartNew();
         var definition = vehicle.Definition;
         var parkViews = parks.Select(p =>
         {
+            if (p.Infrastructure is not null)
+            {
+                var compatibleAccess = p.CompatibleAccess(definition);
+                var accessible = compatibleAccess.Where(p.ReportedAccessible).ToArray();
+                var compatibleBays = compatibleAccess.Select(a => a.Bay.Id).Distinct().ToArray();
+                // Only an operator report or current public capacity changes
+                // this view. The physical fault schedule cannot alter features.
+                return new PlanningPark(p.Definition.Id, p.Definition.PositionKm, p.AvailableGridKw, p.Queue.Count,
+                    compatibleBays.Count(p.BayOccupants.ContainsKey), compatibleBays.Length,
+                    compatibleBays.Length - accessible.Select(a => a.Bay.Id).Distinct().Count(),
+                    accessible.Select(a => a.Port.MaxGridKw).DefaultIfEmpty(0).Max(), compatibleBays,
+                    accessible.Select(a => a.Port.Type).Distinct().ToArray(),
+                    accessible.Select(a => a.Bay.Id).Distinct().ToArray());
+            }
             var compatible = p.Definition.Bays.Where(b => p.Compatible(definition, b)).ToArray();
             return new PlanningPark(p.Definition.Id, p.Definition.PositionKm, p.AvailableGridKw, p.Queue.Count,
                 compatible.Count(b => p.BayOccupants.ContainsKey(b.Id)), compatible.Length,
@@ -157,7 +182,7 @@ public sealed class ChargingPlanner(PlanningOptions options, SimulationRun run, 
         var id = $"{run.RunId}:planning:{++decisions:D6}";
         var context = new ChargingDecisionContext("1.0", run.RunId, id, vehicle.Id, vehicle.Id + ":trip-1", id + ":plan",
             revision, revision + 1, now, sequence, now + options.ValidForSeconds * 1000L, options.Mode, options.Policy,
-            vehicle.ParkId is null ? "EXISTING_CHARGING_NEED" : "OBSERVED_STATE_CHANGE",
+            trigger ?? (vehicle.ParkId is null ? "EXISTING_CHARGING_NEED" : "OBSERVED_STATE_CHANGE"),
             new(vehicle.Id, vehicle.Id + ":trip-1", vehicle.EdgeId, vehicle.PositionKm, vehicle.Battery.EnergyKwh,
                 vehicle.Battery.Soc, definition.CapacityKwh, definition.Energy.MaxGridChargingKw, definition.DesiredSpeedMps,
                 definition.GrossMassKg, definition.Energy.AuxiliaryKw, definition.Logistics!.RequiredReserveKwh,

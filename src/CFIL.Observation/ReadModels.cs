@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CFIL.Domain;
+using CFIL.Simulation;
 
 namespace CFIL.Observation;
 
@@ -28,7 +29,8 @@ public sealed record TimelineEntry(long TimeMs, long Sequence, string Type, Json
 public sealed record DecisionDetail(string Id, string PlanId, string VehicleId, long TimeMs, long SourceSequence,
     string? SelectedPark, string Reason, string Explanation, JsonElement Context, JsonElement Candidates,
     JsonElement Scores, JsonElement Forecast, JsonElement? Economics, TimelineEntry[] Execution,
-    TimelineEntry[] LaterOutcomes, string[] Limits);
+    TimelineEntry[] LaterOutcomes, string[] Limits, InfrastructureRiskDecision? InfrastructureRisk = null,
+    TimelineEntry[]? InfrastructureOutcomes = null);
 public sealed record VehicleTimeline(string RunKey, long Generation, long CursorMs, VehicleDefinition Definition,
     VehicleView Current, TimelineEntry[] Events, DecisionDetail[] Decisions, string[] CurrentRoute,
     string[] DataGaps, SourceReference Source);

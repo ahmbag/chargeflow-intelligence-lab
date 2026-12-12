@@ -1,0 +1,15 @@
+{
+  "version": "CFIL08-RELIABILITY-V1",
+  "snapshotSeconds": 120,
+  "observationDelaySeconds": 0,
+  "observationJitterSeconds": 0,
+  "carCoveragePerMille": 1000,
+  "truckCoveragePerMille": 1000,
+  "movementOnlyPerMille": 30,
+  "failureWindowSeconds": 1800,
+  "evidenceTtlSeconds": 3600,
+  "halfLifeSeconds": 1200,
+  "ruleDistinctVehicles": 3,
+  "recoveryDistinctVehicles": 3,
+  "standardImpactEur": 25
+}

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cfil:infrastructure:exception:1.0",
+  "title": "Observable infrastructure exception",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version", "eventType", "exceptionId", "parkId", "entityId", "chargingUnitId", "connectorId",
+    "suspectedFailureScope", "reportedState", "inferredState", "behavioralEvidenceSummary", "distinctVehicleCount",
+    "relevantVehicleProfiles", "firstDetectedAt", "lastObservedAt", "evidenceRevision", "reliabilityModelVersion",
+    "sourceReferences"
+  ],
+  "properties": {
+    "version": { "const": "CFIL08-INFRASTRUCTURE-EXCEPTION-V1" },
+    "eventType": {
+      "enum": ["InfrastructureExceptionDetected", "InfrastructureExceptionUpdated", "InfrastructureExceptionRecovered", "InfrastructureExceptionStale"]
+    },
+    "exceptionId": { "type": "string", "minLength": 1 },
+    "parkId": { "$ref": "#/$defs/id" },
+    "entityId": { "$ref": "#/$defs/id" },
+    "chargingUnitId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "connectorId": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "suspectedFailureScope": { "enum": ["CONNECTOR", "UNIT", "COMPONENT", "PARK"] },
+    "reportedState": { "enum": ["AVAILABLE", "OUT_OF_SERVICE", "PARTIALLY_REPORTED_UNAVAILABLE"] },
+    "inferredState": { "enum": ["UNKNOWN", "HEALTHY", "SUSPECTED_FAILURE", "LIKELY_UNUSABLE", "RECOVERY_PENDING"] },
+    "behavioralEvidenceSummary": { "$ref": "#/$defs/labels" },
+    "distinctVehicleCount": { "$ref": "#/$defs/nonnegative" },
+    "relevantVehicleProfiles": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["CAR", "SOLO_TRUCK", "TRACTOR_WITH_TRAILER"] }
+    },
+    "firstDetectedAt": { "$ref": "#/$defs/nonnegative" },
+    "lastObservedAt": { "$ref": "#/$defs/nonnegative" },
+    "evidenceRevision": { "$ref": "#/$defs/nonnegative" },
+    "reliabilityModelVersion": { "enum": ["CFIL08-RELIABILITY-V1/LEARNED", "CFIL08-RELIABILITY-V1/RULE"] },
+    "sourceReferences": { "type": "array", "uniqueItems": true, "maxItems": 12, "items": { "type": "string", "pattern": "^[1-9][0-9]*$" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9-]{1,60}$" },
+    "nonnegative": { "type": "integer", "minimum": 0 },
+    "labels": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+  }
+}

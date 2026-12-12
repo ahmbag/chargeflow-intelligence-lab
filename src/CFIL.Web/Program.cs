@@ -51,6 +51,8 @@ app.MapGet("/api/runs/{key}/vehicle/{id}",(string key,string id,long? at,long? g
 app.MapGet("/api/runs/{key}/costs/{id}",(string key,string id,long? at,long? generation,bool? hindsight,ObservationService service)=>
     service.ReadAsync(key,p=>p.Costs(id,at??p.ProducerTimeMs,generation??0,hindsight??false)));
 app.MapGet("/api/runs/{key}/learning",(string key,long? at,bool? hindsight,ObservationService service)=>service.ReadAsync(key,p=>p.Learning(at??p.ProducerTimeMs,hindsight??false)));
+app.MapGet("/api/runs/{key}/infrastructure", (string key, long? at, string? park, string? visit, string? vehicle, ObservationService service) =>
+    service.ReadAsync(key, p => p.Infrastructure(at ?? p.ProducerTimeMs, park, visit, vehicle)));
 app.MapGet("/api/compare",(string left,string right,ObservationService service)=>service.CompareAsync(left,right));
 app.MapGet("/api/diagnostics",(ObservationService service)=>service.StatisticsAsync());
 app.MapStaticAssets();

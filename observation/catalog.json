@@ -4,5 +4,11 @@
     "name": "Demo \u00b7 SUMO smoke scenario",
     "group": "PUBLIC-DEMO",
     "directory": "runs/demo-smoke"
+  },
+  {
+    "key": "demo-recovery",
+    "name": "Demo · B1 local charging recovery",
+    "group": "PUBLIC-DEMO",
+    "directory": "runs/demo-recovery"
   }
 ]

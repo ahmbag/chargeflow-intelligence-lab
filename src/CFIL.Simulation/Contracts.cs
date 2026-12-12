@@ -4,7 +4,9 @@ namespace CFIL.Simulation;
 
 public sealed record SimulationRun(string RunId, string ScenarioHash, string ModelVersion, int Seed);
 public sealed record SimulationStep(long SimulationTimeMs, int ElapsedSeconds, IReadOnlyList<TrafficCommand> Commands);
-public sealed record TrafficCommand(string Type, string VehicleId, string? ParkId = null, string? BayId = null);
+public sealed record TrafficCommand(string Type, string VehicleId, string? ParkId = null, string? BayId = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? FromBayId = null);
 public sealed record TrafficStepResult(long SimulationTimeMs, TrafficObservation[] Observations, string[] Entered,
     string[] Arrived, int Teleports, int Collisions, long ProviderWorkingSetBytes = 0, string[]? UnchangedVehicleIds = null);
 public sealed record TrafficMetadata(string Provider, string Version, string PythonVersion, string Platform, string NetworkHash);

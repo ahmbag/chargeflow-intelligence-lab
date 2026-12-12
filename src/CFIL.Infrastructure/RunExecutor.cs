@@ -36,11 +36,20 @@ public static class RunExecutor
     public const string ModelVersion = "CFIL-02/1.0.0";
     public static async Task<RunResult> ExecuteAsync(Scenario scenario, string output, ITrafficSimulator traffic,
         CancellationToken ct = default, Action<long>? progress = null, RunControl? control = null,
-        PlanningOptions? planning = null, string? pythonPath = null, EconomicOptions? economics = null)
+        PlanningOptions? planning = null, string? pythonPath = null, EconomicOptions? economics = null,
+        ReliabilityOptions? reliability = null)
     {
         scenario.Validate();
         planning?.Validate();
         economics?.Validate(planning);
+        reliability?.Validate();
+        if (reliability is not null && (scenario.Infrastructure is null ||
+            economics is not { Mode: EconomicMode.ECONOMIC_CONTROLLED, Strategy: EconomicStrategy.E2 } ||
+            planning is not { Policy: PlanningPolicy.P2, Mode: PlanningMode.CONTROLLED, DevelopmentTraining: false, LearningStrategy: "M0" }))
+            throw new ArgumentException("CFIL-08 risk arms require public infrastructure topology and the same frozen P2/E2 policy.");
+        if (reliability?.BaySelection == BaySelectionMode.CONNECTOR_ORACLE &&
+            scenario.Infrastructure!.Faults.Any(f => f.EveryNthAttempt != 1))
+            throw new ArgumentException("The connector oracle requires a physical state defined at the current time, independent of future contacts.");
         if (planning is not null && Directory.Exists(planning.StateDirectory) && Directory.EnumerateFileSystemEntries(planning.StateDirectory).Any())
             throw new IOException("Planning state directory is not empty; use a separate experiment.");
         var inputs = Materialize(scenario);
@@ -52,6 +61,11 @@ public static class RunExecutor
         var hash = JsonDefaults.Hash(JsonDefaults.Serialize(scenario));
         var run = new SimulationRun($"{scenario.Id.ToLowerInvariant()}-seed-{scenario.Seed:D4}-{hash[..12]}", hash, ModelVersion, scenario.Seed);
         await JsonDefaults.WriteAsync(Path.Combine(output, "scenario.json"), scenario, ct);
+        if (reliability is not null)
+        {
+            await JsonDefaults.WriteAsync(Path.Combine(output, "reliability-config.json"), reliability, ct);
+            await JsonDefaults.WriteAsync(Path.Combine(output, "infrastructure-topology.json"), scenario.Infrastructure!.Parks, ct);
+        }
         if (scenario.MultiDay is not null)
             await JsonDefaults.WriteAsync(Path.Combine(output, "journeys.json"), MultiDayPopulation.Identities(inputs.Population), ct);
         if (planning is not null)
@@ -78,15 +92,22 @@ public static class RunExecutor
             traffic = metadata, simulatedSeconds = time / 1000, requestedSeconds = scenario.DurationSeconds, status, error,
             sourceHash, startedUtc
         });
+        var python = pythonPath ?? Path.Combine(FindRoot(), ".venv", OperatingSystem.IsWindows() ? "Scripts/python.exe" : "bin/python");
+        await using var infrastructure = reliability is not null ? new InfrastructureReliabilityProcess(python,
+            Path.Combine(FindRoot(), "scripts", "reliability_provider.py"), output, scenario.Parks,
+            scenario.Infrastructure!.Parks, reliability, scenario.Seed) : null;
         await using var store = new JsonlEventStore(output);
         await using var economicService = economics is not null && economics.Mode != EconomicMode.OFF
-            ? new EconomicService(output,run,economics,inputs.Population,scenario.Parks) : null;
+            ? new EconomicService(output,run,economics,inputs.Population,scenario.Parks,scenario.Infrastructure?.Parks,infrastructure) : null;
         await using var planner = planning is not null && planning.Mode != PlanningMode.DISABLED
             ? new ChargingPlanner(planning, run, traffic as IPlanningTraffic ?? throw new ArgumentException("Traffic provider has no planning API."),
-                new PythonWaitForecastProvider(pythonPath ?? Path.Combine(FindRoot(), ".venv", OperatingSystem.IsWindows() ? "Scripts/python.exe" : "bin/python"),
-                    Path.Combine(output, "events.jsonl"), Path.GetFullPath(output), planning, output),
+                new PythonWaitForecastProvider(python,
+                    Path.Combine(output, "events.jsonl"), Path.GetFullPath(output), planning, output, scenario.Infrastructure is not null,
+                    reliability is { BaySelection: not BaySelectionMode.LEGACY } or { ReliabilityTriggeredReplanning: true },
+                    scenario.Infrastructure?.Recovery is not null),
                 new DecisionTrace(Path.Combine(output, "decisions.jsonl")),economicService) : null;
-        var engine = new SimulationEngine(scenario, run, traffic, store, planner: planner,economics:economicService);
+        var engine = new SimulationEngine(scenario, run, traffic, store, planner: planner, economics: economicService,
+            infrastructure: infrastructure, reliability: reliability);
         await Manifest(0);
         await engine.StartAsync(ct);
         try
@@ -106,14 +127,23 @@ public static class RunExecutor
             status = ex is OperationCanceledException ? "cancelled" : "failed"; error = ex.ToString();
         }
         // Even a dead provider or cancellation must preserve the last valid observations and partial metrics.
-        var result = await engine.FinishAsync(status, error, CancellationToken.None);
+        RunResult result;
+        try { result = await engine.FinishAsync(status, error, CancellationToken.None); }
+        catch (Exception ex)
+        {
+            status = "failed";
+            error = (error is null ? "" : error + Environment.NewLine) + "Simulation finalization: " + ex;
+            await Manifest(engine.TimeMs);
+            throw;
+        }
         if (planner is not null)
         {
             try { await planner.CompleteAsync(engine.EventCount, engine.TimeMs, CancellationToken.None); }
-            catch (Exception ex) { status = "failed"; error = "Planning finalization: " + ex; }
+            catch (Exception ex) { status = "failed"; error = (error is null ? "" : error + Environment.NewLine) + "Planning finalization: " + ex; }
         }
         await store.DisposeAsync();
-        economicService?.Export(output);
+        try { economicService?.Export(output); }
+        catch (Exception ex) { status = "failed"; error = "Economic finalization: " + ex; }
         await JsonDefaults.WriteAsync(Path.Combine(output, "metrics.json"), result.Metrics);
         await File.WriteAllLinesAsync(Path.Combine(output, "metrics.csv"), FlattenMetrics(result.Metrics));
         await Manifest(engine.TimeMs);

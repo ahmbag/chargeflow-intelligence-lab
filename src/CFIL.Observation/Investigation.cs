@@ -44,11 +44,18 @@ public sealed partial class RunProjection
         var outcomes=traces.Where(t=>t.Type=="Outcome" && t.Payload.Text("planId")==plan && (retrospect || t.TimeMs<=cursor)).Select(Entry).ToArray();
         var explanation=$"The recorded decision selected {(selected.Length==0?"no new park":selected)}. Recorded decision reason: {reason}. " +
             "Candidate exclusions, forecasts and score components below are the original trace; they have not been recomputed.";
+        var risk = p.Get("infrastructureRisk")?.Deserialize<CFIL.Simulation.InfrastructureRiskDecision>(CFIL.Infrastructure.JsonDefaults.Options);
+        var next = traces.FirstOrDefault(t => t.Type == "Decision" && t.Sequence > trace.Sequence &&
+            t.Payload.Get("context")?.Text("vehicleId") == id)?.TimeMs ?? long.MaxValue;
+        var infrastructureOutcomes = risk is null ? null : events.Where(e => e.Vehicle == id && e.TimeMs >= trace.TimeMs &&
+            e.TimeMs < next && (retrospect || e.TimeMs <= cursor) && e.Type is ("ConnectorAttemptFailed" or "ChargingBayTransferred" or
+            "ConnectorEnergyConfirmed" or "ChargingVisitCompleted" or "VehicleDepartedPark" or "VehicleReachedDestination" or "VehicleStranded")).Select(Entry).ToArray();
         return new(context.Text("decisionId"),plan,id,trace.TimeMs,context.Long("sourceSequence"),selected,reason,explanation,
             PublicFacts(context),PublicFacts(p.Get("candidates")??J.Array),PublicFacts(p.Get("scores")??J.Array),PublicFacts(p.Get("forecast")??J.Empty),
             econ.ValueKind==JsonValueKind.Object?PublicFacts(econ):null,execution,outcomes,
             ["Decision reason is distinct from observed outcome or an investigation hypothesis.","Unvisited candidates have no observed alternative outcome.",
-             retrospect?"Later outcomes are hindsight: unavailable at decision time.":"Outcomes after the cursor are hidden.","Tie-breakers are recorded policy rules; the UI does not infer a new ranking."]);
+             retrospect?"Later outcomes are hindsight: unavailable at decision time.":"Outcomes after the cursor are hidden.","Tie-breakers are recorded policy rules; the UI does not infer a new ranking."],
+             risk,infrastructureOutcomes);
     }
     public CostReconciliationView Costs(string vehicle,long cursor,long generation,bool retrospect)
     {

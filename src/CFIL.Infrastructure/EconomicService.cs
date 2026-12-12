@@ -23,11 +23,18 @@ public static class EconomicJson
     }
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value,Options);
     public static T Read<T>(string value) => JsonSerializer.Deserialize<T>(value,Options) ?? throw new InvalidDataException("Null financial document.");
-    public static void Write<T>(string path,T value) => File.WriteAllText(path,JsonSerializer.Serialize(value,new JsonSerializerOptions(Options){WriteIndented=true}));
+    public static void Write<T>(string path,T value)
+    {
+        // A report may contain hundreds of megabytes of archived alternatives.
+        // Writing to a stream avoids allocating one UTF-16 string for the report.
+        using var output = File.Create(path);
+        JsonSerializer.Serialize(output, value, new JsonSerializerOptions(Options) { WriteIndented = true });
+    }
 }
 
 public sealed record EconomicHeader(string Version, string RunId, EconomicOptions Options, TariffCatalog Tariffs,
-    FleetEconomicCatalog Fleets, EconomicAssignment[] Assignments, string AssignmentHash, VehicleDefinition[] Population, ChargingPark[] Parks);
+    FleetEconomicCatalog Fleets, EconomicAssignment[] Assignments, string AssignmentHash, VehicleDefinition[] Population, ChargingPark[] Parks,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ParkInfrastructure[]? Infrastructure = null);
 public sealed record CostSourceRecord(string Version,string RunId,long Sequence,long TimeMs,long PhysicsSequence,string Type,JsonElement Payload);
 public sealed record SessionMeterObservation(string SessionId,string AttemptId,string VehicleId,string ParkId,string BayId,
     string Connector,long? StartedMs,long? EndedMs,long? ReleasedMs,long ObservedMs,decimal GridEnergyKwh,
@@ -44,18 +51,22 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
     private readonly StreamWriter source;
     private readonly CostJournal journal;
     private readonly Dictionary<string,EconomicDecision> proposals=[];
+    private readonly Dictionary<string,EconomicDecision> appliedProposals=[];
     private readonly Dictionary<string,(long? Start,long? End,long? Released,string Outcome)> observed=[];
     private readonly Dictionary<string,(decimal Energy,long Duration)> expected=[];
     private long sequence;
+    private readonly IInfrastructureRisk? infrastructureRisk;
     public EconomicHeader Header => header;
     public double MaximumProcessingSeconds { get; private set; }
     public object? MaximumProcessingDiagnostic { get; private set; }
 
-    public EconomicService(string output, SimulationRun run, EconomicOptions settings, VehicleDefinition[] population, ChargingPark[] parks)
+    public EconomicService(string output, SimulationRun run, EconomicOptions settings, VehicleDefinition[] population, ChargingPark[] parks,
+        ParkInfrastructure[]? infrastructure = null, IInfrastructureRisk? risk = null)
     {
         var tariffs=EconomicJson.Read<TariffCatalog>(File.ReadAllText(settings.TariffsPath));
         var fleets=EconomicJson.Read<FleetEconomicCatalog>(File.ReadAllText(settings.ProfilesPath));
         resolver=new(tariffs);
+        infrastructureRisk = risk;
         if (fleets.Version!="FLEET-ECONOMICS-V1" || fleets.Profiles.Length<2 ||
             fleets.Profiles.Select(p=>p.Id).Distinct().Count()!=fleets.Profiles.Length || fleets.Profiles.Any(p=>
                 string.IsNullOrWhiteSpace(p.Version) || p.TimeValuePerHour<0 || p.NonEnergyDistanceCostPerKm<0 || p.IncrementalLateCostPerHour<0 ||
@@ -65,7 +76,7 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
             profiles[i%profiles.Length].Id,new(v.Id,profiles[i%profiles.Length].Id,"ORDER-"+v.Id,
                 v.Logistics?.TargetArrivalMs ?? 0,"SIM-ORDER/"+v.Id))).ToArray();
         header=new("ECONOMIC-SOURCE-V1",run.RunId,settings,tariffs,fleets,assignments,
-            JsonDefaults.Hash(EconomicJson.Serialize(assignments)),population,parks);
+            JsonDefaults.Hash(EconomicJson.Serialize(assignments)),population,parks,infrastructure);
         EconomicJson.Write(Path.Combine(output,"economic-config.json"),settings);
         EconomicJson.Write(Path.Combine(output,"economic-inputs.json"),header);
         source=new(new FileStream(Path.Combine(output,"cost-observations.jsonl"),FileMode.CreateNew,FileAccess.Write,FileShare.Read),new UTF8Encoding(false));
@@ -75,7 +86,7 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
 
     public FleetEconomicProfile Profile(string vehicleId) => header.Fleets.Profiles.Single(p=>p.Id==header.Assignments.Single(a=>a.VehicleId==vehicleId).ProfileId);
     public static Dictionary<string,string[]> CompatibleConnectors(EconomicHeader header,PlanProposal proposal) =>
-        proposal.Context.Parks.ToDictionary(p=>p.Id,p=>header.Parks.Single(s=>s.Id==p.Id).Bays
+        proposal.Context.Parks.ToDictionary(p=>p.Id,p=>p.AccessibleConnectorTypes ?? header.Parks.Single(s=>s.Id==p.Id).Bays
             .Where(b=>p.CompatibleBayIds.Contains(b.Id)).Select(b=>b.Connector.Type).Distinct().ToArray());
     private void Append(string type,object payload,long now,long physicsSequence)
     {
@@ -100,29 +111,54 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
         }
     }
 
-    public Task<PlanProposal> EvaluateAsync(PlanProposal proposal,Vehicle vehicle,PlanningOptions planning,CancellationToken ct)
+    public async Task<PlanProposal> EvaluateAsync(PlanProposal proposal,Vehicle vehicle,PlanningOptions planning,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var (options,unpriced,budget)=EconomicPlanningRules.Options(proposal,vehicle.Definition,Profile(vehicle.Id),resolver,header.Options,CompatibleConnectors(header,proposal));
+        var fleet = Profile(vehicle.Id);
+        var (options,unpriced,budget)=EconomicPlanningRules.Options(proposal,vehicle.Definition,fleet,resolver,header.Options,CompatibleConnectors(header,proposal));
         var (recommended,reason)=EconomicPlanningRules.Select(proposal,options,header.Options,planning);
+        if (infrastructureRisk is not null)
+        {
+            var risk = await infrastructureRisk.AssessAsync(proposal, vehicle, fleet, options, recommended, reason, header.Options, planning, ct);
+            proposal = proposal with { InfrastructureRisk = risk };
+            recommended = risk.SelectedParkId;
+            reason = risk.Reason;
+        }
         var executed=header.Options.Mode==EconomicMode.ECONOMIC_CONTROLLED?recommended:proposal.SelectedParkId;
         var decision=new EconomicDecision(proposal.Context.PlanId,vehicle.Id,proposal.Context.TimeMs,proposal.Context.SourceSequence,
             header.Options.Strategy.ToString(),header.Options.Mode,proposal.SelectedParkId,recommended,executed,reason,options,unpriced,
             (decimal)vehicle.DistanceM,budget);
-        proposals.Add(decision.PlanId,decision);
+        // Each vehicle can have only one proposal awaiting reconciliation in
+        // the lockstep planner. The disk journal preserves all older proposals.
+        proposals[vehicle.Id] = decision;
         Append("Decision",decision,proposal.Context.TimeMs,proposal.Context.SourceSequence);
-        return Task.FromResult(header.Options.Mode==EconomicMode.ECONOMIC_CONTROLLED
-            ? proposal with { SelectedParkId=executed,Reason=reason } : proposal);
+        return header.Options.Mode==EconomicMode.ECONOMIC_CONTROLLED
+            ? proposal with { SelectedParkId=executed,Reason=reason } : proposal;
     }
 
     public Task RealizedAsync(PlanProposal proposal,string attemptId,string actualPark,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var decision=proposals[proposal.Context.PlanId];
+        var decision=proposals[proposal.Context.VehicleId];
+        if (decision.PlanId != proposal.Context.PlanId) throw new InvalidDataException("Stale economic proposal.");
+        if (header.Infrastructure is not null) appliedProposals[proposal.Context.VehicleId] = decision;
         Append("Realized",new RealizedEconomicDecision(attemptId,decision,decision.Options.SingleOrDefault(o=>o.ParkId==actualPark)),
             proposal.Context.TimeMs,proposal.Context.SourceSequence);
         return Task.CompletedTask;
     }
+
+    public string? ObservedPaymentRoute(Vehicle v, string parkId, string connectorType, long atMs)
+    {
+        var offered = resolver.Resolve(parkId, [connectorType], Profile(v.Id), atMs, atMs);
+        var preferred = appliedProposals.GetValueOrDefault(v.Id)?.Options.SingleOrDefault(o => o.ParkId == parkId)?
+            .Estimate.EstimatedChargingBill.Pricing.PaymentRouteId;
+        return offered.FirstOrDefault(p => p.PaymentRouteId == preferred)?.PaymentRouteId ??
+            offered.OrderBy(p => p.PaymentRouteId, StringComparer.Ordinal).FirstOrDefault()?.PaymentRouteId;
+    }
+
+    public RecoveryDecision QuoteRecovery(Vehicle vehicle, long nowMs, IEnumerable<RecoveryAlternative> alternatives) =>
+        RecoveryEconomicsRules.Compare(vehicle, nowMs, alternatives, Profile(vehicle.Id), resolver,
+            header.Options.InventoryReferenceEurPerKwh);
 
     public Task ObserveAsync(long nowMs,long sourceSequence,IReadOnlyDictionary<string,Vehicle> vehicles,
         IReadOnlyList<ChargingSession> sessions,IReadOnlyList<ChargingParkState> parks,bool final,string runStatus,CancellationToken ct)
@@ -130,6 +166,9 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
         ct.ThrowIfCancellationRequested();
         foreach (var session in sessions)
         {
+            // Before energizing there is no tariff-bound session. Approach,
+            // handling and failed preparation remain in observed trip totals.
+            if (session.InfrastructurePort is not null && session.StartedMs is null) continue;
             var state=(session.StartedMs,session.EndedMs,session.ReleasedMs,session.Outcome);
             var changed=!observed.TryGetValue(session.Id,out var previous) || previous!=state;
             if (!changed && !final && (session.ReleasedMs is not null || nowMs%60000!=0)) continue;
@@ -139,7 +178,7 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
             if (session.StartedMs is not null && !expected.ContainsKey(session.Id))
             {
                 var grid=ChargingCostCalculator.Meter(Math.Max(0,v.Definition.Energy.TargetSoc*v.Definition.CapacityKwh-v.Battery.EnergyKwh)/v.Definition.Energy.Efficiency);
-                var power=Math.Max(.001,Math.Min(bay.Connector.MaxGridPowerKw,park.AvailableGridKw/Math.Max(1,park.BayOccupants.Count)));
+                var power=Math.Max(.001,Math.Min(session.InfrastructurePort?.MaxGridKw ?? bay.Connector.MaxGridPowerKw,park.AvailableGridKw/Math.Max(1,park.BayOccupants.Count)));
                 var duration=ChargingPlanningRules.ChargingSeconds(v.Definition.Energy,v.Definition.CapacityKwh,v.Battery.Soc,v.Definition.Energy.TargetSoc,power);
                 expected.Add(session.Id,(grid,(long)Math.Ceiling(duration*1000)));
             }
@@ -147,7 +186,7 @@ public sealed class EconomicService : IEconomicPlanningLayer, IEconomicObservati
             var status=runStatus is not ("running" or "completed")?CostRecordStatus.INCOMPLETE_RUN:
                 session.EndedMs is not null && session.ReleasedMs is not null?CostRecordStatus.FINAL:CostRecordStatus.OPEN_AT_HORIZON;
             Append("Session",new SessionMeterObservation(session.Id,session.DecisionId,session.VehicleId,session.ParkId,session.BayId,
-                bay.Connector.Type,session.StartedMs,session.EndedMs,session.ReleasedMs,nowMs,ChargingCostCalculator.Meter(session.GridEnergyKwh),
+                session.InfrastructurePort?.Type ?? bay.Connector.Type,session.StartedMs,session.EndedMs,session.ReleasedMs,nowMs,ChargingCostCalculator.Meter(session.GridEnergyKwh),
                 ChargingCostCalculator.Meter(session.BatteryEnergyKwh),estimate.Energy,estimate.Duration,session.Outcome,status),nowMs,sourceSequence);
         }
         if (final)

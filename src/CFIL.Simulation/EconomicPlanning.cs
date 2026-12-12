@@ -42,6 +42,8 @@ public interface IEconomicPlanningLayer
 }
 public interface IEconomicObservationSink
 {
+    string? ObservedPaymentRoute(Vehicle vehicle, string parkId, string connectorType, long atMs) => null;
+    RecoveryDecision? QuoteRecovery(Vehicle vehicle, long nowMs, IEnumerable<RecoveryAlternative> alternatives) => null;
     Task ObserveAsync(long nowMs, long sourceSequence, IReadOnlyDictionary<string, Vehicle> vehicles,
         IReadOnlyList<ChargingSession> sessions, IReadOnlyList<ChargingParkState> parks, bool final, string runStatus, CancellationToken ct);
 }

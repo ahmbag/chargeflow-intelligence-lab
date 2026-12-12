@@ -1,0 +1,441 @@
+{
+  "schemaVersion": "1.0",
+  "id": "CFIL08R1-RECOVERY-B1",
+  "seed": 9112,
+  "durationSeconds": 12000,
+  "stepSeconds": 1,
+  "truckCount": 1,
+  "carCount": 6,
+  "departureWindowSeconds": 2600,
+  "telemetryIntervalSeconds": 30,
+  "snapshotIntervalSeconds": 60,
+  "maxQueueWaitSeconds": 5400,
+  "connectingSeconds": 30,
+  "deadlockTimeoutSeconds": 600,
+  "policy": "nearest-compatible-v1",
+  "network": {
+    "lengthKm": 80,
+    "lanes": 2,
+    "speedLimitMps": 36.11,
+    "direction": "eastbound"
+  },
+  "parks": [
+    {
+      "id": "PARK-01",
+      "positionKm": 14,
+      "gridPowerKw": 2400,
+      "accessWidthM": 3.5,
+      "queueCapacity": 32,
+      "bays": [
+        {
+          "id": "BAY-01",
+          "lengthM": 22,
+          "widthM": 3.5,
+          "maxTrailerLengthM": 15,
+          "turningRadiusM": 15,
+          "driveThrough": true,
+          "connector": {
+            "id": "PORT-01",
+            "type": "CCS",
+            "maxGridPowerKw": 350
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-02",
+          "lengthM": 22,
+          "widthM": 3.5,
+          "maxTrailerLengthM": 15,
+          "turningRadiusM": 15,
+          "driveThrough": true,
+          "connector": {
+            "id": "PORT-02",
+            "type": "CCS",
+            "maxGridPowerKw": 350
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-03",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-03",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-04",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-04",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-05",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-05",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-06",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-06",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-07",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-07",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-08",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-08",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        }
+      ],
+      "changes": []
+    },
+    {
+      "id": "PARK-02",
+      "positionKm": 20,
+      "gridPowerKw": 1800,
+      "accessWidthM": 3.5,
+      "queueCapacity": 24,
+      "bays": [
+        {
+          "id": "BAY-01",
+          "lengthM": 22,
+          "widthM": 3.5,
+          "maxTrailerLengthM": 15,
+          "turningRadiusM": 15,
+          "driveThrough": true,
+          "connector": {
+            "id": "PORT-01",
+            "type": "MCS",
+            "maxGridPowerKw": 350
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-03",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-03",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        },
+        {
+          "id": "BAY-04",
+          "lengthM": 6,
+          "widthM": 2.5,
+          "maxTrailerLengthM": 0,
+          "turningRadiusM": 6,
+          "driveThrough": false,
+          "connector": {
+            "id": "PORT-04",
+            "type": "CCS",
+            "maxGridPowerKw": 450
+          },
+          "conflicts": [],
+          "exitBlockedBy": []
+        }
+      ],
+      "changes": []
+    }
+  ],
+  "infrastructure": {
+    "version": "CFIL08-INFRASTRUCTURE-V1",
+    "parks": [
+      {
+        "parkId": "PARK-01",
+        "ports": [
+          {
+            "id": "PORT-01",
+            "type": "CCS",
+            "maxGridKw": 350,
+            "unitId": "UNIT-01",
+            "components": [
+              "CABINET-01"
+            ],
+            "bayIds": [
+              "BAY-01"
+            ]
+          },
+          {
+            "id": "PORT-02",
+            "type": "CCS",
+            "maxGridKw": 350,
+            "unitId": "UNIT-02",
+            "components": [
+              "CABINET-02"
+            ],
+            "bayIds": [
+              "BAY-02"
+            ]
+          },
+          {
+            "id": "PORT-03",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-03",
+            "components": [
+              "CABINET-03"
+            ],
+            "bayIds": [
+              "BAY-03"
+            ]
+          },
+          {
+            "id": "PORT-04",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-04",
+            "components": [
+              "CABINET-04"
+            ],
+            "bayIds": [
+              "BAY-04"
+            ]
+          },
+          {
+            "id": "PORT-05",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-05",
+            "components": [
+              "CABINET-05"
+            ],
+            "bayIds": [
+              "BAY-05"
+            ]
+          },
+          {
+            "id": "PORT-06",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-06",
+            "components": [
+              "CABINET-06"
+            ],
+            "bayIds": [
+              "BAY-06"
+            ]
+          },
+          {
+            "id": "PORT-07",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-07",
+            "components": [
+              "CABINET-07"
+            ],
+            "bayIds": [
+              "BAY-07"
+            ]
+          },
+          {
+            "id": "PORT-08",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-08",
+            "components": [
+              "CABINET-08"
+            ],
+            "bayIds": [
+              "BAY-08"
+            ]
+          }
+        ],
+        "procedures": [
+          {
+            "bayId": "BAY-01",
+            "profile": "TRAILER_DISCONNECTION_REQUIRED",
+            "trailerArea": "DROP-A"
+          },
+          {
+            "bayId": "BAY-02",
+            "profile": "TRAILER_DISCONNECTION_REQUIRED",
+            "trailerArea": "DROP-A"
+          }
+        ],
+        "trailerAreas": [
+          {
+            "id": "DROP-A",
+            "capacity": 1
+          }
+        ]
+      },
+      {
+        "parkId": "PARK-02",
+        "ports": [
+          {
+            "id": "PORT-01",
+            "type": "MCS",
+            "maxGridKw": 350,
+            "unitId": "UNIT-01",
+            "components": [
+              "CABINET-01"
+            ],
+            "bayIds": [
+              "BAY-01"
+            ]
+          },
+          {
+            "id": "PORT-03",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-03",
+            "components": [
+              "CABINET-03"
+            ],
+            "bayIds": [
+              "BAY-03"
+            ]
+          },
+          {
+            "id": "PORT-04",
+            "type": "CCS",
+            "maxGridKw": 450,
+            "unitId": "UNIT-04",
+            "components": [
+              "CABINET-04"
+            ],
+            "bayIds": [
+              "BAY-04"
+            ]
+          }
+        ],
+        "procedures": [],
+        "trailerAreas": []
+      }
+    ],
+    "faults": [
+      {
+        "parkId": "PARK-01",
+        "scope": "CONNECTOR",
+        "assetId": "PORT-01",
+        "startSeconds": 1,
+        "endSeconds": 12000,
+        "stage": "INITIALIZATION",
+        "everyNthAttempt": 1
+      }
+    ],
+    "reports": [
+      {
+        "parkId": "PARK-02",
+        "portId": "PORT-01",
+        "startSeconds": 1,
+        "endSeconds": 2200
+      }
+    ],
+    "vehicles": [
+      {
+        "vehicleId": "CAR-0001",
+        "departureSeconds": 1000,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "CAR-0002",
+        "departureSeconds": 1220,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "CAR-0003",
+        "departureSeconds": 1240,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "CAR-0004",
+        "departureSeconds": 1360,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "CAR-0005",
+        "departureSeconds": 1480,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "CAR-0006",
+        "departureSeconds": 1600,
+        "initialSoc": 0.23
+      },
+      {
+        "vehicleId": "TRUCK-0001",
+        "departureSeconds": 1650,
+        "initialSoc": 0.29
+      }
+    ],
+    "noise": {
+      "vehicleFaultPerMille": 0,
+      "paymentFaultPerMille": 0,
+      "compatibilityFaultPerMille": 0,
+      "upgradeSwitchPerMille": 0
+    },
+    "recovery": {
+      "maximumWaitSeconds": 5400
+    }
+  }
+}

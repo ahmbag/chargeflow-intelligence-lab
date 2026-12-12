@@ -3,7 +3,7 @@ using CFIL.Domain;
 
 namespace CFIL.Simulation;
 
-public sealed class SimulationEngine
+public sealed partial class SimulationEngine
 {
     private readonly Scenario scenario;
     private readonly SimulationRun run;
@@ -32,7 +32,8 @@ public sealed class SimulationEngine
 
     public SimulationEngine(Scenario scenario, SimulationRun run, ITrafficSimulator traffic, ISimulationEventSink sink,
         IVehicleEnergyModel? energy = null, IChargingPowerAllocator? allocator = null, IChargingDecisionPolicy? policy = null,
-        ChargingPlanner? planner = null, IEconomicObservationSink? economics = null)
+        ChargingPlanner? planner = null, IEconomicObservationSink? economics = null, IInfrastructureObserver? infrastructure = null,
+        ReliabilityOptions? reliability = null)
     {
         scenario.Validate();
         this.scenario = scenario; this.run = run; this.traffic = traffic; this.sink = sink;
@@ -40,8 +41,15 @@ public sealed class SimulationEngine
         this.policy = policy ?? new NearestCompatiblePolicy();
         this.planner = planner;
         this.economics = economics;
+        infrastructureObserver = infrastructure;
+        baySelection = reliability?.BaySelection ?? BaySelectionMode.LEGACY;
+        reliabilityReplanning = reliability?.ReliabilityTriggeredReplanning == true;
+        if (baySelection == BaySelectionMode.RELIABILITY_AWARE || reliabilityReplanning)
+            reliabilityRead = infrastructure as IInfrastructureReliabilityRead ??
+                throw new ArgumentException("The learned interventions require a causal reliability reader.", nameof(infrastructure));
         Vehicles = PopulationFactory.Create(scenario).ToDictionary(d => d.Id, d => new Vehicle(d), StringComparer.Ordinal);
-        Parks = scenario.Parks.OrderBy(p => p.Id, StringComparer.Ordinal).Select(p => new ChargingParkState(p)).ToArray();
+        Parks = scenario.Parks.OrderBy(p => p.Id, StringComparer.Ordinal)
+            .Select(p => new ChargingParkState(p, scenario.Infrastructure?.Parks.Single(topology => topology.ParkId == p.Id))).ToArray();
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -49,6 +57,7 @@ public sealed class SimulationEngine
         if (sequence != 0) throw new InvalidOperationException("Already started.");
         runtime.Start();
         await Emit("SimulationStarted", run.RunId, new { scenario.Id, scenario.Seed, run.ScenarioHash }, cancellationToken);
+        if (scenario.Infrastructure is not null) await UpdateOperatorReports(cancellationToken);
         // Publish an explicit allowlist, never the scenario: future disturbances, departures and
         // routes are simulator knowledge, not information available to a queue-time observer.
         await Emit("ObservationContractPublished", run.RunId, new { contractVersion = "1.0",
@@ -80,6 +89,12 @@ public sealed class SimulationEngine
         if (result.SimulationTimeMs != next || result.Teleports != 0 || result.Collisions != 0)
             throw new InvalidOperationException("Traffic clock mismatch, teleport or collision.");
         TimeMs = next;
+        if (scenario.Infrastructure is not null)
+        {
+            await UpdateOperatorReports(cancellationToken);
+            if (infrastructureObserver is not null) await infrastructureObserver.AdvanceAsync(TimeMs, cancellationToken);
+            if (reliabilityReplanning) await QueueReliabilityReplans(cancellationToken);
+        }
         foreach (var park in Parks)
             if (park.UpdateCapacity(TimeMs))
                 await Emit("ChargingParkCapacityChanged", park.Definition.Id,
@@ -129,6 +144,9 @@ public sealed class SimulationEngine
                 continue;
             }
             await ObserveParkMovement(v, observation, cancellationToken);
+            // Event-driven work uses the newly observed road position, not
+            // the position from the previous tick when the change was queued.
+            if (reliabilityReplanning && await TryReliabilityReplan(v, cancellationToken)) continue;
             // Decisions are sampled on the highway every 30 simulated seconds, never on an internal junction.
             if (v.Status == VehicleStatus.Driving && TimeMs % 30000 == 0 && v.EdgeId.StartsWith('H'))
                 await Decide(v, cancellationToken);
@@ -175,19 +193,19 @@ public sealed class SimulationEngine
         }
     }
 
-    private async Task Decide(Vehicle v, CancellationToken ct)
+    private async Task Decide(Vehicle v, CancellationToken ct, string? trigger = null)
     {
         // Measure the entire held simulation barrier, including route/stop
         // verification and durable realized-decision delivery, not inference alone.
         var timer = Stopwatch.StartNew();
-        try { await DecideCore(v, ct); }
+        try { await DecideCore(v, ct, trigger); }
         finally
         {
             if (v.Definition.Kind == VehicleKind.Truck) planner?.RecordDecisionDuration(timer.Elapsed.TotalSeconds);
         }
     }
 
-    private async Task DecideCore(Vehicle v, CancellationToken ct)
+    private async Task DecideCore(Vehicle v, CancellationToken ct, string? trigger)
     {
         var replanning = v.Status == VehicleStatus.ApproachingPark;
         var decision = replanning ? new ChargingDecision(v.ParkId, "observed-state-change", 0) : policy.Decide(v, Parks);
@@ -198,9 +216,19 @@ public sealed class SimulationEngine
             // The simulation cannot advance across this barrier. Python may only
             // consume the flushed event prefix, including earlier decisions at t.
             await sink.FlushAsync(ct);
-            proposal = await planner.ProposeAsync(v, Parks, TimeMs, sequence, ct);
+            proposal = await planner.ProposeAsync(v, Parks, TimeMs, sequence, ct, trigger);
             if (controlled)
             {
+                if (trigger == ReliabilityReplanTrigger && proposal.SelectedParkId != v.ParkId &&
+                    proposal.InfrastructureRisk?.Candidates.Any(c => c.ParkId == proposal.SelectedParkId && c.Eligible) != true)
+                {
+                    // A technical fallback can be valid for an initial plan.
+                    // A reliability event cannot replace an installed route with
+                    // a fallback outside the E2 budget or force a stranded stop.
+                    await EmitVehicle("InfrastructureReplanRetained", v, new { proposal.Context.PlanId,
+                        v.ParkId, reason = "NO_BUDGET_ELIGIBLE_REPLACEMENT" }, ct);
+                    return;
+                }
                 if (proposal.SelectedParkId is null)
                 {
                     await Strand(v, "NO_FEASIBLE_CHARGING_OPTION", ct);
@@ -257,6 +285,7 @@ public sealed class SimulationEngine
         var park = Parks.Single(p => p.Definition.Id == v.ParkId);
         if (v.Status == VehicleStatus.ApproachingPark && o.StoppedAt == v.ParkId + "-Q")
         {
+            if (park.Infrastructure is not null) await StartInfrastructureVisit(v, park, ct);
             if (planner?.Options.Mode == PlanningMode.CONTROLLED && v.Definition.Kind == VehicleKind.Truck && !park.HasQueueSpace)
             {
                 await EmitVehicle("QueueAbandoned", v, new { v.ParkId, reason = "physical-queue-capacity-at-arrival" }, ct);
@@ -275,7 +304,9 @@ public sealed class SimulationEngine
             await EmitVehicle("QueueEntered", v, new { v.ParkId, chargingAttemptId = v.DecisionId, soc = v.Battery.Soc,
                 reasons = compatible.Select(b => park.UnavailableReason(v.Definition, b)).Where(r => r is not null).Distinct().ToArray() }, ct);
         }
-        if (v.Status == VehicleStatus.Connecting && o.StoppedAt == v.ParkId + "-" + v.BayId)
+        if (park.Infrastructure is not null && v.Status == VehicleStatus.Connecting)
+            await ObserveConnectorMovement(v, park, o, ct);
+        else if (v.Status == VehicleStatus.Connecting && o.StoppedAt == v.ParkId + "-" + v.BayId)
         {
             if (v.ConnectedAtMs == 0) v.ConnectedAtMs = TimeMs;
             if (TimeMs - v.ConnectedAtMs >= scenario.ConnectingSeconds * 1000L)
@@ -290,6 +321,7 @@ public sealed class SimulationEngine
         }
         if (v.Status == VehicleStatus.Departing && o.EdgeId.StartsWith('H'))
         {
+            if (park.Infrastructure is not null) await LeaveInfrastructureVisit(v, park, ct);
             if (v.BayId is not null) park.BayOccupants.Remove(v.BayId);
             if (activeSessions.TryGetValue(v.Id, out var releasedSession)) releasedSession.ReleasedMs = TimeMs;
             activeSessions.Remove(v.Id);
@@ -311,6 +343,18 @@ public sealed class SimulationEngine
                 await EmitVehicle("VehicleStateObserved", v, new { state = "Departing", v.ParkId }, ct);
                 await Outcome(v, "censored-abandoned", null, null, ct); continue;
             }
+            if (park.Infrastructure is not null)
+            {
+                var access = baySelection != BaySelectionMode.LEGACY && v.Definition.Kind == VehicleKind.Truck
+                    ? await SelectInfrastructureBay(v, park, ct)
+                    : park.Access.FirstOrDefault(a => park.CanUseAccess(v, a));
+                if (access is not null)
+                {
+                    park.Queue.Remove(entry);
+                    await ReserveInfrastructureBay(v, park, access, entry, ct);
+                }
+                continue;
+            }
             var bay = park.FindFreeBay(v.Definition);
             if (bay is null) continue; // FIFO among eligible vehicles; an incompatible head must not block other types.
             park.Reserve(v.Definition, bay); park.Queue.Remove(entry);
@@ -325,6 +369,7 @@ public sealed class SimulationEngine
 
     private async Task Charge(ChargingParkState park, CancellationToken ct)
     {
+        if (park.Infrastructure is not null) await AssessChargingInterruptions(park, ct);
         var charging = activeSessions.Values.Where(s => s.ParkId == park.Definition.Id && Vehicles[s.VehicleId].Status == VehicleStatus.Charging)
             .OrderBy(s => s.VehicleId, StringComparer.Ordinal).ToArray();
         var requests = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -335,7 +380,7 @@ public sealed class SimulationEngine
             // This avoids claiming grid energy that the nearly-full battery cannot accept.
             var targetCap = Math.Max(0, v.Definition.Energy.TargetSoc * v.Battery.CapacityKwh - v.Battery.EnergyKwh) * 3600 / v.Definition.Energy.Efficiency;
             requests[v.Id] = park.BlockedBays.Contains(bay.Id) || s.StartedMs == TimeMs ? 0 :
-                Math.Min(targetCap, Math.Min(bay.Connector.MaxGridPowerKw, v.Definition.Energy.AcceptanceKw(v.Battery.Soc)));
+                Math.Min(targetCap, Math.Min(s.InfrastructurePort?.MaxGridKw ?? bay.Connector.MaxGridPowerKw, v.Definition.Energy.AcceptanceKw(v.Battery.Soc)));
         }
         var allocation = allocator.Allocate(park.AvailableGridKw, requests);
         foreach (var s in charging)
@@ -348,6 +393,7 @@ public sealed class SimulationEngine
             var grid = added / v.Definition.Energy.Efficiency;
             v.ChargedKwh += added; s.BatteryEnergyKwh += added; s.GridEnergyKwh += grid; park.GridEnergyKwh += grid;
             if (kw > 0) park.ConnectorActiveSeconds++;
+            if (park.Infrastructure is not null) await ObserveEnergy(v, park, s, ct);
             if (v.Battery.Soc + 1e-10 < v.Definition.Energy.TargetSoc) continue;
             if (s.EndedMs is null)
             {
@@ -362,6 +408,7 @@ public sealed class SimulationEngine
                 continue;
             }
             v.ExitBlockedSinceMs = null;
+            if (park.Infrastructure is not null && !await PrepareInfrastructureExit(v, park, ct)) continue;
             v.Transition(VehicleStatus.Departing); commands.Add(new("release", v.Id));
             await EmitVehicle("VehicleStateObserved", v, new { state = "Departing", v.ParkId, v.BayId }, ct);
         }
@@ -381,6 +428,8 @@ public sealed class SimulationEngine
         if (v.DecisionId is not null && pendingDecisions.ContainsKey(v.DecisionId)) await Outcome(v, "censored-stranded", null, null, ct);
         foreach (var p in Parks) { p.Inbound.Remove(v.Id); p.Queue.RemoveAll(q => q.VehicleId == v.Id); }
         if (activeSessions.TryGetValue(v.Id, out var session)) { session.Outcome = "aborted-stranded"; session.AssignedGridKw = 0; }
+        if (v.ParkId is not null && infrastructureVisits.ContainsKey(v.Id))
+            await CloseInfrastructureVisit(v, Parks.Single(p => p.Definition.Id == v.ParkId), "STRANDED", ct);
     }
 
     private async Task Outcome(Vehicle v, string status, double? wait, string? session, CancellationToken ct)
@@ -404,6 +453,7 @@ public sealed class SimulationEngine
         var allOccupants = new HashSet<string>();
         foreach (var p in Parks)
         {
+            if (p.Infrastructure is not null) ValidateInfrastructureReservations(p);
             if (p.Queue.Count + p.Inbound.Count > p.Definition.QueueCapacity) throw new InvalidOperationException("Queue overflow.");
             foreach (var (bayId, vehicleId) in p.BayOccupants)
             {
@@ -417,7 +467,7 @@ public sealed class SimulationEngine
             foreach (var s in activeSessions.Values.Where(s => s.ParkId == p.Definition.Id))
             {
                 var v = Vehicles[s.VehicleId]; var bay = p.Definition.Bays.Single(b => b.Id == s.BayId);
-                if (s.AssignedGridKw < 0 || s.AssignedGridKw > Math.Min(bay.Connector.MaxGridPowerKw, v.Definition.Energy.MaxGridChargingKw) + 1e-6)
+                if (s.AssignedGridKw < 0 || s.AssignedGridKw > Math.Min(s.InfrastructurePort?.MaxGridKw ?? bay.Connector.MaxGridPowerKw, v.Definition.Energy.MaxGridChargingKw) + 1e-6)
                     throw new InvalidOperationException("Connector or vehicle power exceeded.");
             }
         }
@@ -427,6 +477,12 @@ public sealed class SimulationEngine
     {
         if (finished) throw new InvalidOperationException("Already finished.");
         finished = true; runtime.Stop();
+        foreach (var id in infrastructureVisits.Keys.Order(StringComparer.Ordinal).ToArray())
+        {
+            var v = Vehicles[id];
+            await CloseInfrastructureVisit(v, Parks.Single(p => p.Definition.Id == v.ParkId), "HORIZON_CENSORED", ct);
+        }
+        if (infrastructureObserver is not null && status == "completed") await infrastructureObserver.CompleteAsync(TimeMs, ct);
         foreach (var decision in pendingDecisions.Values.OrderBy(d => d.DecisionId, StringComparer.Ordinal).ToArray())
         {
             var outcome = new ObservedOutcome(decision.DecisionId, TimeMs, status == "completed" ? "censored-end-of-run" : "censored-run-failure", null, null);
@@ -478,7 +534,7 @@ public sealed class SimulationEngine
             charging = new { sessions = sessions.Count, completed = sessions.Count(s => s.Outcome == "completed"),
                 incomplete = sessions.Count(s => s.Outcome == "pending"), aborted = sessions.Count(s => s.Outcome.StartsWith("aborted", StringComparison.Ordinal)),
                 batteryEnergyKwh = sessions.Sum(s => s.BatteryEnergyKwh), gridEnergyKwh = sessions.Sum(s => s.GridEnergyKwh),
-                durationSeconds = Summary(sessions.Where(s => s.EndedMs is not null).Select(s => (s.EndedMs!.Value - s.StartedMs!.Value) / 1000d)),
+                durationSeconds = Summary(sessions.Where(s => s.EndedMs is not null && s.StartedMs is not null).Select(s => (s.EndedMs!.Value - s.StartedMs!.Value) / 1000d)),
                 averageGridPowerKw = Summary(sessions.Where(s => s.EndedMs > s.StartedMs).Select(s => s.GridEnergyKwh * 3600000 / (s.EndedMs!.Value - s.StartedMs!.Value))),
                 outcomes = outcomes.GroupBy(o => o.Status).OrderBy(g => g.Key).ToDictionary(g => g.Key, g => g.Count()) },
             logistics = new { successfulDeliveries = vehicles.Count(v => v.Definition.Kind == VehicleKind.Truck && v.Status == VehicleStatus.Arrived),

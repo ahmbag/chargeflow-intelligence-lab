@@ -52,7 +52,11 @@ public sealed record PlanningVehicle(string Id, string TripId, string EdgeId, do
     double Soc, double CapacityKwh, double MaxChargingKw, double DesiredSpeedMps, double GrossMassKg,
     double AuxiliaryKw, double ReserveKwh, double RouteEndKm, long TargetArrivalMs, string State);
 public sealed record PlanningPark(string Id, double PositionKm, double GridKw, int Queue, int Occupied,
-    int CompatibleBays, int BlockedCompatibleBays, double ConnectorKw, string[] CompatibleBayIds);
+    int CompatibleBays, int BlockedCompatibleBays, double ConnectorKw, string[] CompatibleBayIds,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? AccessibleConnectorTypes = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? PubliclyOpenBayIds = null);
 public sealed record ArrivalIntent(string VehicleId, string PlanId, string ParkId, long EstimatedArrivalMs,
     double EnergyKwh, long ExpiresMs, string Status);
 public sealed record RouteCandidate(string ParkId, bool Legal, string? Rejection, string CurrentEdge,
@@ -75,7 +79,9 @@ public sealed record ForecastBatch(string DecisionId, int Revision, long SourceS
 public sealed record CandidateScore(string ParkId, double TravelSeconds, double WaitSeconds, double ChargeSeconds,
     double LatenessSeconds, double SwitchSeconds, double CoordinationSeconds, double TotalSeconds, string Method);
 public sealed record PlanProposal(ChargingDecisionContext Context, ChargingCandidate[] Candidates, ForecastBatch Forecast,
-    CandidateScore[] Scores, string? SelectedParkId, string Reason);
+    CandidateScore[] Scores, string? SelectedParkId, string Reason,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    InfrastructureRiskDecision? InfrastructureRisk = null);
 public sealed record PlanApplication(string PlanId, string VehicleId, int ExpectedRevision, int Revision,
     long ValidUntilMs, RouteCandidate Route, string? Fault = null);
 public sealed record PlanReceipt(string PlanId, string VehicleId, int Revision, string Status, string? Error,

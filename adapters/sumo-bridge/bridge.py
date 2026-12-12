@@ -31,9 +31,10 @@ def binary(name):
     return str(Path(sumo.__file__).parent / "bin" / (name + suffix))
 
 
-def build_network(scenario, population, directory):
+def build_network(scenario, population, directory, local_recovery=False):
     directory.mkdir(parents=True, exist_ok=True)
     nodes, edges, additional = ET.Element("nodes"), ET.Element("edges"), ET.Element("additional")
+    connections = ET.Element("connections")
     network = scenario["network"]
     positions = {0.0, network["lengthKm"] * 1000}
     positions.update(v["routeEndKm"] * 1000 for v in population)
@@ -59,6 +60,13 @@ def build_network(scenario, population, directory):
         edge(p+"-queue", p+"A", p+"B")
         edge(p+"-bypass", p+"B", p+"D")
         edge(p+"-out", p+"D", f"H{end}", "13.89")
+        if local_recovery:
+            # A one-way recovery aisle connects the bay exits to the approach
+            # junction. Switching stops never teleports or reverses a vehicle.
+            ET.SubElement(nodes, "node", id=p+"R", x=str(x+540), y="-75", type="priority")
+            edge(p+"-recovery-in", p+"D", p+"R", "5.56")
+            edge(p+"-recovery-out", p+"R", p+"B", "5.56")
+            ET.SubElement(connections, "connection", **{"from": p+"-recovery-in", "to": p+"-recovery-out"})
         ET.SubElement(additional, "parkingArea", id=p+"-Q", lane=p+"-queue_0", startPos="50", endPos="550",
                       roadsideCapacity=str(park["queueCapacity"]), length="25", width="3.5", onRoad="false")
         for i, bay in enumerate(park["bays"]):
@@ -66,15 +74,28 @@ def build_network(scenario, population, directory):
             ET.SubElement(nodes, "node", id=b, x=str(x+850), y=str(-260-i*35), type="priority")
             edge(b+"-in", p+"B", b)
             edge(b+"-out", b, p+"D")
+            if local_recovery:
+                # netconvert's turn-angle heuristic can omit a valid bay at
+                # the fan-out. Publish the entire accessible route graph.
+                ET.SubElement(connections, "connection", **{"from": p+"-recovery-out", "to": b+"-in"})
+                ET.SubElement(connections, "connection", **{"from": p+"-queue", "to": b+"-in"})
+                ET.SubElement(connections, "connection", **{"from": b+"-out", "to": p+"-out"})
+                ET.SubElement(connections, "connection", **{"from": b+"-out", "to": p+"-recovery-in"})
             ET.SubElement(additional, "parkingArea", id=b, lane=b+"-in_0", startPos="50", endPos="100",
                           roadsideCapacity="1", length=str(bay["lengthM"]), width=str(bay["widthM"]), onRoad="false")
+        if local_recovery:
+            ET.SubElement(connections, "connection", **{"from": p+"-queue", "to": p+"-bypass"})
     write_xml(directory / "nodes.nod.xml", nodes)
     write_xml(directory / "edges.edg.xml", edges)
     write_xml(directory / "parking.add.xml", additional)
-    subprocess.run([binary("netconvert"), "--node-files", str(directory / "nodes.nod.xml"), "--edge-files",
-                    str(directory / "edges.edg.xml"), "--output-file", str(directory / "network.net.xml"),
-                    "--no-turnarounds", "true", "--junctions.corner-detail", "0"],
-                   stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=60)
+    command = [binary("netconvert"), "--node-files", str(directory / "nodes.nod.xml"), "--edge-files",
+               str(directory / "edges.edg.xml"), "--output-file", str(directory / "network.net.xml"),
+               "--no-turnarounds", "true", "--junctions.corner-detail", "0"]
+    if local_recovery:
+        connection_file = directory / "recovery.con.xml"
+        write_xml(connection_file, connections)
+        command.extend(["--connection-files", str(connection_file)])
+    subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, check=True, timeout=60)
     routes = ET.Element("routes")
     for v in population:
         ET.SubElement(routes, "vType", id=v["id"], vClass="truck" if v["kind"] == "Truck" else "passenger",
@@ -116,7 +137,8 @@ class Bridge(PlanningBridge):
         self.definitions = {v["id"]: v for v in request["population"]}
         self.parks = {p["id"]: p for p in self.scenario["parks"]}
         directory = Path(request["outputDirectory"]).resolve() / "sumo"
-        self.highway = build_network(self.scenario, request["population"], directory)
+        self.local_recovery = request.get("localRecovery", False)
+        self.highway = build_network(self.scenario, request["population"], directory, self.local_recovery)
         self.planning_network_path = directory / "network.net.xml"
         with contextlib.redirect_stdout(sys.stderr):
             traci.start([binary("sumo"), "--net-file", str(directory / "network.net.xml"),
@@ -171,6 +193,19 @@ class Bridge(PlanningBridge):
                                    self.remaining_highway(v, self.parks[p]["positionKm"]*1000+1200))
             traci.vehicle.setParkingAreaStop(v, b, duration=1e9)
             self.stops[v] = b
+        elif kind == "switch-bay":
+            p = command["parkId"]
+            old, new = p + "-" + command["fromBayId"], p + "-" + command["bayId"]
+            if (not self.local_recovery or old == new or self.stops.get(v) != old or
+                    not traci.vehicle.isStoppedParking(v) or traci.vehicle.getRoadID(v) != old + "-in"):
+                raise ValueError("A local transfer needs physical occupancy at its source bay")
+            traci.vehicle.resume(v)
+            self.reinserting.add(v)
+            traci.vehicle.setRoute(v, [old+"-in", old+"-out", p+"-recovery-in", p+"-recovery-out",
+                                       new+"-in", new+"-out", p+"-out"] +
+                                   self.remaining_highway(v, self.parks[p]["positionKm"]*1000+1200))
+            traci.vehicle.setParkingAreaStop(v, new, duration=1e9)
+            self.stops[v] = new
         elif kind == "release":
             if not traci.vehicle.isStoppedParking(v):
                 raise ValueError("Release requires a physical stop")

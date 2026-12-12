@@ -71,6 +71,7 @@ public static class ReplayReader
                     "VehicleEnteredHighway" => CFIL.Domain.VehicleStatus.Driving,
                     "QueueEntered" => CFIL.Domain.VehicleStatus.Queued,
                     "ChargingStarted" => CFIL.Domain.VehicleStatus.Charging,
+                    "ChargingInterrupted" => CFIL.Domain.VehicleStatus.Connecting,
                     "VehicleDepartedPark" => CFIL.Domain.VehicleStatus.Driving,
                     "VehicleReachedDestination" => CFIL.Domain.VehicleStatus.Arrived,
                     "VehicleStranded" => CFIL.Domain.VehicleStatus.Stranded,

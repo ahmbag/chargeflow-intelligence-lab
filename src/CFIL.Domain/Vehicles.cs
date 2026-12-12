@@ -47,6 +47,8 @@ public sealed record VehicleDefinition(string Id, VehicleKind Kind, int Departur
     string[] Connectors, double CapacityKwh, double InitialSoc, VehicleEnergyProfile Energy,
     TruckLogisticsProfile? Logistics, double RouteEndKm);
 
+public sealed record ParkedTrailer(string ParkId, string AreaId, long UncoupledAtMs, long? RecoupleAtMs = null);
+
 public sealed class Vehicle(VehicleDefinition definition)
 {
     public VehicleDefinition Definition { get; } = definition;
@@ -66,6 +68,7 @@ public sealed class Vehicle(VehicleDefinition definition)
     public long? EnteredMs { get; set; }
     public long? ArrivedMs { get; set; }
     public string? ParkId { get; set; }
+    public ParkedTrailer? ParkedTrailer { get; set; }
     public string? BayId { get; set; }
     public long QueueArrivalMs { get; set; }
     public long ConnectedAtMs { get; set; }
@@ -83,8 +86,8 @@ public sealed class Vehicle(VehicleDefinition definition)
             (VehicleStatus.Driving, VehicleStatus.ApproachingPark or VehicleStatus.Arrived or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
             (VehicleStatus.ApproachingPark, VehicleStatus.Queued or VehicleStatus.Departing or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
             (VehicleStatus.Queued, VehicleStatus.Connecting or VehicleStatus.Departing or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
-            (VehicleStatus.Connecting, VehicleStatus.Charging or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
-            (VehicleStatus.Charging, VehicleStatus.Departing or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
+            (VehicleStatus.Connecting, VehicleStatus.Charging or VehicleStatus.Departing or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
+            (VehicleStatus.Charging, VehicleStatus.Connecting or VehicleStatus.Departing or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
             (VehicleStatus.Departing, VehicleStatus.Driving or VehicleStatus.Stranded or VehicleStatus.Stopping) => true,
             (VehicleStatus.Stopping, VehicleStatus.Stranded) => true,
             _ => false
@@ -122,7 +125,8 @@ public static class PopulationFactory
                 capacity, soc, energy, truck ? new(payload, (depart + (long)(end * 1000 / speed) + 3600) * 1000,
                     16200, capacity * .08, 2700) : null, end));
         }
-        return vehicles.OrderBy(v => v.Id, StringComparer.Ordinal).ToArray();
+        var population = vehicles.OrderBy(v => v.Id, StringComparer.Ordinal).ToArray();
+        return scenario.Infrastructure?.ApplyVehicleInputs(population) ?? population;
     }
     private sealed class StableRandom(ulong seed)
     {

@@ -48,10 +48,12 @@ public sealed class RunCatalog
     public static RunOverview Overview(RunSource source)
     {
         var names=new[]{"manifest.json","external-inputs.json","scenario.json","events.jsonl","snapshots.jsonl","telemetry.jsonl","decisions.jsonl","economic-inputs.json","cost-observations.jsonl","cost-accounting.sqlite","economic-report.json","sumo/network.net.xml"};
+        var manifest=File.Exists(Path.Combine(source.Directory,"manifest.json"))?J.Read(Path.Combine(source.Directory,"manifest.json")):J.Empty;
+        var scenario=File.Exists(Path.Combine(source.Directory,"scenario.json"))?J.Read(Path.Combine(source.Directory,"scenario.json")):J.Empty;
+        if (scenario.Get("infrastructure") is { ValueKind: JsonValueKind.Object })
+            names = [.. names, "infrastructure-topology.json", "infrastructure-observations.jsonl", "infrastructure-snapshots.jsonl", "infrastructure-exceptions.jsonl"];
         var available=names.Where(n=>File.Exists(Path.Combine(source.Directory,n))).ToArray();
         var missing=names.Except(available).ToArray();
-        var manifest=available.Contains("manifest.json")?J.Read(Path.Combine(source.Directory,"manifest.json")):J.Empty;
-        var scenario=available.Contains("scenario.json")?J.Read(Path.Combine(source.Directory,"scenario.json")):J.Empty;
         var economics=File.Exists(Path.Combine(source.Directory,"economic-config.json"))?J.Read(Path.Combine(source.Directory,"economic-config.json")):J.Empty;
         var status=manifest.Text("status","missing");
         var learningStrategy=manifest.Get("chargingPlanning")?.Text("learningStrategy")??"";

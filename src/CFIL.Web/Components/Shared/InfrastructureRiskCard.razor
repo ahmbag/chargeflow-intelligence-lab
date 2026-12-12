@@ -1,0 +1,41 @@
+@using CFIL.Simulation
+
+<section class="infrastructure-risk" data-testid="infrastructure-risk">
+    <h4>Infrastructure risk at decision time</h4>
+    <p>@Risk.Arm · @Risk.VehicleProfile.Replace('_', ' ') · evidence #@Risk.EvidenceRevision · @Clock(Risk.EvidenceCutoff)</p>
+    <p>E2 choice <strong>@(Risk.EconomicParkId ?? "—")</strong> · standard impact <strong>@(Risk.StandardLearnedComparisonParkId ?? "—")</strong> · individual impact <strong>@(Risk.IndividualComparisonParkId ?? "—")</strong></p>
+    <div class="table-wrap"><table>
+        <thead><tr><th>Park</th><th>Connector evidence</th><th>Recovery assessment</th><th>E2 base</th><th>Risk penalty</th><th>Adjusted score</th></tr></thead>
+        <tbody>
+        @foreach (var row in Risk.Candidates)
+        {
+            <tr><th>@row.ParkId @if (row.ParkId == Risk.SelectedParkId) { <small>Selected</small> }</th>
+                <td>@row.ReportedStatus · @row.CompatibleConnectorCount compatible
+                    <br />@string.Join(", ", row.InferredScopes.Concat(row.BehavioralPatterns))
+                    @if (row.EvidenceReferences.Length > 0) { <small>Evidence @string.Join(", ", row.EvidenceReferences.Select(r => $"#{r}"))</small> }
+                </td>
+                <td>@if (row.LocalRecovery is { } local) { <div>Local · @Estimate(local)</div> }
+                    @if (row.ForwardRecovery is { } forward) { <div>Forward · @Estimate(forward)</div> }
+                    @if (!row.Eligible) { <small>@string.Join(", ", row.Rejections)</small> }</td>
+                <td>@Eur(row.EconomicBaseScore)</td><td>@Eur(row.AppliedRiskPenalty)</td><td>@Eur(row.RiskAdjustedScore)</td></tr>
+        }
+        </tbody>
+    </table></div>
+    <p class="muted small">Risk penalties are decision estimates. Metered sessions and invoices appear in Economics.</p>
+    @if (Outcomes.Length > 0)
+    {
+        <details><summary>Observed charging and transport outcomes</summary>
+            @foreach (var outcome in Outcomes)
+            { <p>@Clock(outcome.TimeMs) · @Facts.Label(outcome.Type) · source #@outcome.Sequence</p><Facts Value="outcome.Facts" /> }
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public InfrastructureRiskDecision Risk { get; set; } = default!;
+    [Parameter, EditorRequired] public TimelineEntry[] Outcomes { get; set; } = [];
+    private static string Clock(long time) => TimeSpan.FromMilliseconds(time).ToString(@"hh\:mm\:ss");
+    private static string Eur(decimal? value) => value is { } amount ? $"€{amount:0.00}" : "—";
+    private static string Estimate(FailureConsequence cost) =>
+        $"{cost.AlternativeId ?? "Onward route"} · {cost.AdditionalSeconds / 60:0.0} min · {cost.AdditionalEnergyKwh:0.0} kWh · {cost.AdditionalTrailerOperations} trailer actions · {(cost.Safe ? "reserve met" : "reserve insufficient")}";
+}

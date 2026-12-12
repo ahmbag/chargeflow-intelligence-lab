@@ -3,6 +3,10 @@
     <h3>@Item.VehicleId → @(Item.SelectedPark??"No park selected")</h3>
     <p>@Item.Explanation</p>
     <div class="badge">@Item.Reason</div>
+    @if (Item.InfrastructureRisk is { } risk)
+    {
+        <InfrastructureRiskCard Risk="risk" Outcomes="@(Item.InfrastructureOutcomes ?? [])" />
+    }
     <details><summary>Decision context and vehicle constraints</summary><Facts Value="Item.Context" /></details>
     <details open><summary>Candidates and exclusions (@Item.Candidates.Items().Length)</summary>
         <div class="card-grid">

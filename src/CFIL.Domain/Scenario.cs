@@ -29,6 +29,8 @@ public sealed record Scenario
     public string Policy { get; init; } = "nearest-compatible-v1";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public MultiDaySchedule? MultiDay { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public InfrastructureScenario? Infrastructure { get; init; }
     public HighwayNetwork Network { get; init; } = new();
     public ChargingPark[] Parks { get; init; } = [];
 
@@ -74,5 +76,6 @@ public sealed record Scenario
                     double.IsFinite(c.GridFactor) && c.GridFactor is >= 0 and <= 1 &&
                     (c.BlockedBayId is null || ids.Contains(c.BlockedBayId)), "Invalid capacity change.");
         }
+        Infrastructure?.Validate(this);
     }
 }
